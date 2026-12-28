@@ -1,14 +1,17 @@
 # magma
 
-**Magma** (the `code-agent` service) is a generic agent service that reuses
-the same agent harness as `sales-assistant-service` — the `bpagent.Harness`
-from `git.averios.de/common/blueprint/v3/agent`, which wraps **Google ADK**
-(`google.golang.org/adk`) — but stripped of all domain machinery.
+**Magma** is a generic agent service that performs tasks by **writing and
+running code** in a workspace instead of pulling bulk data into the model
+context. It reuses a compact agent harness (`pkg/agent`, wrapping **Google
+ADK** — `google.golang.org/adk`) behind a small HTTP API, stripped of all
+domain machinery.
 
 Its distinguishing feature: the agent gets **shell** and **Python** execution
 tools, so it performs data tasks by **writing and running Python scripts** in a
-workspace instead of pulling bulk data into the model context. It runs in a
-single **Docker** container.
+workspace. The tools run in a **Landlock jail** with a scrubbed environment, and
+with `tools.backend=pod` the code execution moves to **dedicated executor
+pods** that hold no service secrets at all. It runs in a single **Docker**
+container, or as a service next to any OpenAI-compatible model endpoint.
 
 ```
                        ┌─────────────────────────────────────────────┐
@@ -21,7 +24,7 @@ single **Docker** container.
                        └───────────────┬─────────────────────────────┘
                                        │ Run / RunEvents
                                ┌───────▼────────┐
-                               │ bpagent.Harness│  blueprint/v3/agent, ADK
+                               │  pkg/agent     │  the harness, ADK
                                └───────┬────────┘
                   ┌────────────────────┼────────────────────┐
                   ▼                    ▼                    ▼
@@ -39,8 +42,8 @@ rlimits and a scrubbed environment stand between the command and the service
 
 ## Features
 
-- **Same harness, generic.** Reuses `bpagent.Harness` (ADK `llmagent` + runner +
-  session store) unchanged. No domain logic.
+- **Harness, generic.** The agent harness (`pkg/agent`) is an ADK `llmagent`
+  plus runner and session store — no domain logic, no private dependencies.
 - **Shell + Python tools.** Two ADK function tools let the model run shell
   commands and Python scripts inside the container.
 - **Sandboxed tool execution.** Every command the tools run is confined by a
@@ -51,74 +54,69 @@ rlimits and a scrubbed environment stand between the command and the service
 - **Isolated executors (optional).** With `tools.backend=pod`, tool code runs in
   dedicated executor pods — no service secrets, their own network policy — that
   the service reaches over RPC, with unmapped users quarantined behind zero
-  egress. The docker and local instances run the in-process `local` backend; the
-  split is the k8s production target. See *The executor split*.
+  egress. The single-container run uses the in-process `local` backend; the
+  split is the production target. See *The executor split*.
 - **Workspace files.** Every user has one workspace — the directory the
   agent's tools work in — shared by all of their conversations. Data goes in
   and results come back out through the API or the built-in chat UI, so the
   agent works on exactly the files the user means.
 - **File sharing.** Owners grant a user, a group or everyone read, write or
-  delete access to files and folders — the house access entries (OR OW OD,
-  GR GW GD, XR XW XD) ride on the records in MongoDB, inherit down
-  directories, and the store runs the house permission filter on every
-  query — with the filesystem staying the source of truth. Without a database
-  the workspaces stay owner-only, exactly as before.
+  delete access to files and folders — the access entries (OR OW OD, GR GW GD,
+  XR XW XD) ride on the records in MongoDB, inherit down directories, and the
+  permission filter runs on every query — with the filesystem staying the
+  source of truth. Without a database the workspaces stay owner-only.
 - **Script-first data handling.** The system prompt steers the model to process
   data with scripts (inspect → write script → run → report a summary), so large
   datasets never travel through the conversation.
 - **Containerised.** One image with Python + curated data libraries
   (`pandas`, `numpy`, `openpyxl`, `requests`), running as a non-root user.
-- **Configurable model.** Points at any OpenAI-compatible endpoint (defaults to
-  the local basalt inference engine) or Gemini.
-- **Optional auth.** A bearer token locks the API down; off by default for local
-  use. Or Ory Kratos session auth — the same blueprint middleware the other
-  averios services run with — gating the API behind a login page, with the
-  authenticated identity as the workspace owner.
+- **Configurable model.** Points at any OpenAI-compatible endpoint or Gemini.
+- **Optional auth.** A bearer token locks the API down; off by default for
+  local use. Short-lived data tokens authenticate the interactive documents
+  that open in a browser tab.
 - **Turn metrics.** Every turn reports its token usage and performance — model
   and tool call counts, prompt/completion/total tokens, duration — in the API
   response and as a line under the answer in the chat UI.
 - **Built-in chat UI.** A self-contained page served at `/` streams the agent's
   steps — tool calls, results and the answer — so you can test it from a browser
-  with no separate front end. It wears the KME tenant look (as
-  sales-assistant-web does): the navigation bar on the left, the page header
+  with no separate front end: the navigation bar on the left, the page header
   above the content, the workspace files on the right, light and dark themes
   with a toggle in the header.
 - **Persistent sessions.** Conversations are stored in MongoDB when
   `sessions.mongo_uri` is set (an empty URI keeps them in memory), so the
-  *Sessions* entry in the navigation bar lists past chats as sub-items
-  after a restart and reopening one continues it — transcript and the
-  agent's context intact, over the same workspace the user's other
-  conversations share. The file metadata (the sharing entries) rides on
-  the same connection.
+  *Sessions* entry in the navigation bar lists past chats as sub-items after
+  a restart and reopening one continues it — transcript and the agent's
+  context intact, over the same workspace the user's other conversations
+  share. The file metadata (the sharing entries) rides on the same connection.
 
 ## Quick start
 
 ### Docker
 
 ```bash
-make docker-build                 # build the image (uses ~/.netrc for private modules)
+make docker-build                 # build the image
 make docker-seed                  # populate the workspace volume with sample data
-make docker-run                   # run it; chat UI + API on http://localhost:8081
+make docker-run                   # run it; chat UI + API on http://localhost:8091
 ```
 
-Open **http://localhost:8081/** for the built-in chat UI, or drive the API
+Open **http://localhost:8091/** for the built-in chat UI, or drive the API
 directly:
 
 ```bash
-curl -X POST localhost:8081/api/v1/chat \
+curl -X POST localhost:8091/api/v1/chat \
   -H 'Content-Type: application/json' \
   -d '{"message":"List the sample files in the workspace and summarise customers.csv."}'
 ```
 
-The default `agent.base_url` already points at the host
-(`http://192.168.0.85:8080/v1`), so the container reaches the model as-is.
-Repoint it without a mounted config:
+The chat turns need a model endpoint the container can reach. Point
+`AGENT_BASE_URL` and `AGENT_MODEL` at it — the defaults in the committed
+config reach the docker host on port 8080:
 
 ```bash
-docker run --rm -p 8081:8080 \
-  -e AGENT_BASE_URL="http://192.168.0.85:8080/v1" \
-  -e AGENT_MODEL="Qwen4-35B-A3B-NVFP4" \
-  code-agent:latest
+docker run --rm -p 8091:8080 \
+  -e AGENT_BASE_URL="http://host.docker.internal:8080/v1" \
+  -e AGENT_MODEL="your-model" \
+  magma:latest
 ```
 
 Conversations are persisted to MongoDB when the store is reachable; if it
@@ -133,11 +131,11 @@ make seed        # write sample data into ./workspace/samples
 make run         # serve; chat UI + API on http://localhost:8080
 ```
 
-`make run` reads `config.yaml`, which listens on `8080` — the same port as the
-basalt engine. To run it alongside basalt, pick another port:
+`make run` reads `config.yaml`, which listens on `8080`. To run on another
+port:
 
 ```bash
-WEB_PORT=8081 make run             # chat UI + API on http://localhost:8081
+WEB_PORT=8091 make run             # chat UI + API on http://localhost:8091
 ```
 
 ## Configuration
@@ -149,8 +147,8 @@ without a mounted config:
 | Config key | Env var | Default |
 |---|---|---|
 | `agent.provider` | `AGENT_PROVIDER` | `openai` |
-| `agent.model` | `AGENT_MODEL` | `Qwen4-35B-A3B-NVFP4` |
-| `agent.base_url` | `AGENT_BASE_URL` | `http://192.168.0.85:8080/v1` |
+| `agent.model` | `AGENT_MODEL` | *(see config.yaml)* |
+| `agent.base_url` | `AGENT_BASE_URL` | `http://localhost:8080/v1` |
 | `agent.api_key_env` | `AGENT_API_KEY_ENV` | *(empty)* |
 | `agent.instruction` | `AGENT_INSTRUCTION` | *(built-in prompt)* |
 | `agent.max_steps` | `AGENT_MAX_STEPS` | `16` |
@@ -173,13 +171,11 @@ without a mounted config:
 | `files.max_data_bytes` | `FILES_MAX_DATA_BYTES` | `1048576` (1 MB) |
 | `files.meta_collection` | `FILES_META_COLLECTION` | `workspace_files` |
 | `sessions.mongo_uri` | `SESSIONS_MONGO_URI` | *(empty = in-memory)* |
-| `sessions.mongo_database` | `SESSIONS_MONGO_DATABASE` | `code_agent` |
+| `sessions.mongo_database` | `SESSIONS_MONGO_DATABASE` | `magma` |
 | `sessions.mongo_collection` | `SESSIONS_MONGO_COLLECTION` | `sessions` |
 | `web.address` | `WEB_ADDRESS` | `0.0.0.0` |
 | `web.port` | `WEB_PORT` | `8080` |
 | `auth.token` | `AUTH_TOKEN` | *(empty = open API)* |
-| `auth.login_url` | `AUTH_LOGIN_URL` | *(empty = the Kratos flow endpoint)* |
-| `ory.kratos.servers` | `ORY_KRATOS_URL` | *(unset = the static token auths)* |
 
 `agent.provider` selects the model family: `openai` (any OpenAI-compatible
 endpoint, via `base_url`) or `gemini`. `agent.api_key_env` names the
@@ -187,22 +183,19 @@ environment variable that holds the API key; leave it empty for a local
 endpoint that needs no key.
 
 `tools.backend` selects where the tool commands run. `local` (the default, and
-what the docker and local development instances run) executes them as children
-of the service process, jailed by the `_sandbox` helper. `pod` routes them to
-dedicated executor pods over RPC — see *The executor split* below — resolved
-through the user→executor mapping named by `tools.executor_mapping` (a mounted
-ConfigMap) and authenticated with the shared `tools.runner_token`. The service
-refuses to start on a missing or invalid mapping.
+what the single-container run uses) executes them as children of the service
+process, jailed by the `_sandbox` helper. `pod` routes them to dedicated
+executor pods over RPC — see *The executor split* below — resolved through the
+user→executor mapping named by `tools.executor_mapping` (a mounted ConfigMap)
+and authenticated with the shared `tools.runner_token`. The service refuses to
+start on a missing or invalid mapping.
 
 `sessions.mongo_uri` points at the MongoDB that stores the conversations; an
 empty URI keeps them in memory only. The workspace file metadata (the access
 entries of the file sharing) rides on the same connection and database, in
 `files.meta_collection`; an empty URI turns it off and the workspaces stay
-owner-only. The committed config carries
-`?directConnection=true` because the single-node `rs0` announces itself under
-its container hostname, which not every client network can resolve. When the
-server needs credentials, keep them out of the committed file: name the full
-URI (`mongodb://user:password@host/...?directConnection=true`) through
+owner-only. When the server needs credentials, keep them out of the committed
+file: name the full URI (`mongodb://user:password@host/...`) through
 `SESSIONS_MONGO_URI` — `make docker-run` / `make docker-run-daemon` pass it
 through when the shell environment defines it. A store that is configured but
 unreachable is logged, and the service continues with in-memory sessions.
@@ -210,9 +203,9 @@ unreachable is logged, and the service continues with in-memory sessions.
 ## API
 
 All endpoints live under the `web.api_prefix` (`/api/v1`). Health is at
-`/health`. Auth is one of two modes: with `ory.kratos` configured and enabled,
-requests carry the Kratos session cookie; otherwise, when `auth.token` is set,
-send `Authorization: Bearer <token>`.
+`/health`. Auth is optional: when `auth.token` is set, send
+`Authorization: Bearer <token>` on every `/api/v1` call; unset, the API is
+open (the local-use mode).
 
 | Method | Path | Purpose |
 |--------|------|---------|
@@ -236,17 +229,13 @@ send `Authorization: Bearer <token>`.
 | `GET` | `/api/v1/files/share` | The access entries of one path (`?user_id=`, `?path=`) |
 | `PUT` | `/api/v1/files/share` | Grant a user, group or public access (`?user_id=`, body `{path, grantee_type, grantee_id, perms}`) |
 | `DELETE` | `/api/v1/files/share` | Revoke one access entry (`?user_id=`, `?path=`, `?type=`, `?id=`) |
-| `GET` | `/api/v1/auth/config` | The auth mode for the chat UI (`ory`, `kratos_url`, `static_token`) |
-| `GET` | `/api/v1/me` | The signed-in Kratos identity (`id`, `traits`) — Ory mode only |
+| `GET` | `/api/v1/auth/config` | Whether the service requires a bearer token (`static_token`) |
 | `POST` | `/api/v1/auth/data-token` | Mint a short-lived data token for a document tab |
-| `GET` | `/api/v1/auth/logout` | Same-origin logout fallback: drives the Kratos browser logout server-side (`?return_to=`) — Ory mode only |
 
 **Chat request:** `{ "message": string, "session_id"?: string, "user_id"?: string }`.
 An empty `session_id` starts a new conversation; the response returns the id to
 continue with. `user_id` keys the conversation and the workspace; it defaults to
-`default`. In Ory mode the authenticated identity overrides it everywhere: the
-identity's id keys the workspace, and a `user_id` from the query or body cannot
-move a request into another user's.
+`default`.
 
 **Metrics:** the `/chat` response carries a `metrics` object, and the stream
 ends with a `metrics` event before `done`:
@@ -271,6 +260,23 @@ every finished turn is also written to the service log.
 answer, `metrics` with the usage and timing of the turn, `error` on failure,
 and `done` when the turn ends.
 
+### Auth
+
+Auth is optional and has one mode. Out of the box the service runs open (the
+local-use mode); set `auth.token` and every `/api/v1` call carries
+`Authorization: Bearer <token>`. The built-in UI reads `GET /auth/config` at
+boot to learn whether a token is required, and carries the token it holds on
+every call.
+
+Two endpoint families sit outside the bearer group, because a browser tab
+opened with `window.open` cannot send headers: the file **view** and **data**
+endpoints. They accept the credential as a `token` query parameter — the
+static token when one is configured — or a **data token** minted with
+`POST /auth/data-token` (24 h, behind the API auth, bound to the user the call
+acts as). A data token forces its owner's workspace: the `user_id` parameter
+cannot move a request into another user's tree. The sandboxed documents that
+open in a tab use it exactly this way.
+
 ### Workspace files
 
 The file endpoints move data in and out of the **user's workspace** — the same
@@ -279,21 +285,21 @@ directory the agent's `run_shell` and `run_python` tools work in — keyed by th
 
 ```bash
 # Upload a dataset into the user's workspace.
-curl -X POST "localhost:8081/api/v1/files?user_id=demo" \
+curl -X POST "localhost:8091/api/v1/files?user_id=demo" \
   -F "file=@sales.csv" -F "file=@customers.csv"
 
 # Upload into a subdirectory of the workspace.
-curl -X POST "localhost:8081/api/v1/files?user_id=demo&path=reports" \
+curl -X POST "localhost:8091/api/v1/files?user_id=demo&path=reports" \
   -F "file=@q1.csv"
 
 # Chat as the same user; every conversation sees the uploaded files.
-curl -X POST localhost:8081/api/v1/chat \
+curl -X POST localhost:8091/api/v1/chat \
   -H 'Content-Type: application/json' \
   -d '{"message":"Summarise sales.csv.","user_id":"demo"}'
 
 # List what the workspace holds, then download a result.
-curl "localhost:8081/api/v1/files?user_id=demo"
-curl -OJ "localhost:8081/api/v1/files/download?user_id=demo&path=result.csv"
+curl "localhost:8091/api/v1/files?user_id=demo"
+curl -OJ "localhost:8091/api/v1/files/download?user_id=demo&path=result.csv"
 ```
 
 - `POST /files` accepts a `multipart/form-data` body; every part with a file
@@ -318,9 +324,8 @@ curl -OJ "localhost:8081/api/v1/files/download?user_id=demo&path=result.csv"
   The route sits outside the bearer-auth group (a tab opened with
   `window.open` cannot send headers), so it also accepts the credential as a
   `token` query parameter: the static token when one is configured, or a
-  minted data token — which authenticates as the user that signed in and
-  minted it, whatever `user_id` says. The chat UI adds the parameter to
-  the tab URL in both cases.
+  minted data token — which authenticates as the user it was minted for,
+  whatever `user_id` says.
 - `PUT /files/move` moves or renames one file — the source must exist, the
   target must not, and the target's parent must exist. `DELETE /files` removes
   one file; a directory is not a file.
@@ -334,54 +339,51 @@ curl -OJ "localhost:8081/api/v1/files/download?user_id=demo&path=result.csv"
   over `files.max_data_bytes` is rejected with 413. These routes serve the
   sandboxed documents that open in a tab — which run with an opaque origin —
   with `Access-Control-Allow-Origin: *` and answer their CORS preflight; the
-  credential stays the token (header or `?token=` — the static one, or a
-  data token minted for the tab, see Ory/Kratos auth), and with no token
-  configured the API is open anyway. The agent's system prompt
-  teaches it this contract, so an interactive HTML document it builds saves
-  user input into the workspace and the agent reads the responses in a later
-  turn.
+  credential stays the token (header or `?token=` — the static one, or a data
+  token minted for the tab), and with no token configured the API is open
+  anyway. The agent's system prompt teaches it this contract, so an
+  interactive HTML document it builds saves user input into the workspace and
+  the agent reads the responses in a later turn.
 
 ### File sharing
 
 The filesystem stays the source of truth for the content; the access layer
 rides in MongoDB (`files.meta_collection`, on the sessions' connection): one
-record per path — kind, size, mod time, who last wrote it — plus the house
-access metadata the record carries: the owner, the fixed tenant
-(`metadata.tenant_id = "code-agent"`), and the access entries in
-`metadata.access`. The entries are `{type, id}` pairs over the nine house
-codes — **OR OW OD** for a user, **GR GW GD** for a group, **XR XW XD** for
-the public (id `"*"`) — and the store runs the house permission filter
-(`blueprint/v2/store.MetadataPermissionFilter`) on every access query
-automatically, the way every house store does. The record store is what makes
-cross-user access checkable, and the workspace listing keeps it in step with
-the disk (see above), so a file the agent wrote is shareable without another
-round trip. A new record inserts with the owner's default trio (OR OW OD);
-syncing never touches existing entries, and a record removed with its path
-takes them with it.
+record per path — kind, size, mod time, who last wrote it — plus the access
+metadata the record carries: the owner, the fixed tenant
+(`metadata.tenant_id = "magma"`), and the access entries in `metadata.access`.
+The entries are `{type, id}` pairs over the nine codes — **OR OW OD** for a
+user, **GR GW GD** for a group, **XR XW XD** for the public (id `"*"`) — and
+the permission filter (`internal/share`) runs on every access query
+automatically. The record store is what makes cross-user access checkable, and
+the workspace listing keeps it in step with the disk (see above), so a file the
+agent wrote is shareable without another round trip. A new record inserts with
+the owner's default trio (OR OW OD); syncing never touches existing entries,
+and a record removed with its path takes them with it.
 
 ```bash
 # The owner shares the reports folder with another user, read-only.
-curl -X PUT "localhost:8081/api/v1/files/share?user_id=alice" \
+curl -X PUT "localhost:8091/api/v1/files/share?user_id=alice" \
   -H 'Content-Type: application/json' \
   -d '{"path":"reports","grantee_type":"user","grantee_id":"bob","perms":"read"}'
 
 # A group grant and a public grant: the tier picks the code family.
-curl -X PUT "localhost:8081/api/v1/files/share?user_id=alice" \
+curl -X PUT "localhost:8091/api/v1/files/share?user_id=alice" \
   -H 'Content-Type: application/json' \
   -d '{"path":"reports","grantee_type":"group","grantee_id":"team","perms":"write"}'
-curl -X PUT "localhost:8081/api/v1/files/share?user_id=alice" \
+curl -X PUT "localhost:8091/api/v1/files/share?user_id=alice" \
   -H 'Content-Type: application/json' \
   -d '{"path":"drafts","grantee_type":"public","perms":"read"}'
 
 # Bob reads through his own call — the server checks the entries.
-curl -OJ "localhost:8081/api/v1/files/download?user_id=bob&owner=alice&path=reports/q1.csv"
+curl -OJ "localhost:8091/api/v1/files/download?user_id=bob&owner=alice&path=reports/q1.csv"
 
 # Everything bob holds access to, and the entries of one path.
-curl "localhost:8081/api/v1/files/shared?user_id=bob"
-curl "localhost:8081/api/v1/files/share?user_id=alice&path=reports"
+curl "localhost:8091/api/v1/files/shared?user_id=bob"
+curl "localhost:8091/api/v1/files/share?user_id=alice&path=reports"
 
 # Revoke one entry.
-curl -X DELETE "localhost:8081/api/v1/files/share?user_id=alice&path=reports&type=OR&id=bob"
+curl -X DELETE "localhost:8091/api/v1/files/share?user_id=alice&path=reports&type=OR&id=bob"
 ```
 
 - A grant carries `read`, `write` or `delete`, and **the ladder stacks**: a
@@ -404,65 +406,14 @@ curl -X DELETE "localhost:8081/api/v1/files/share?user_id=alice&path=reports&typ
   are not revocable. The group tier stores the GR codes the moment a grant
   names a group — the service has no group source yet, so the entries sit
   ready for the day the claims carry groups.
-- Sharing names grantees by their id — the Kratos identity's id in Ory mode,
-  a group id for the group tier, nothing for the public one. The chat UI
-  carries it in the Files panel: a *Shared with me* section for the entries
-  the acting user holds (with the actions they carry — a delete entry adds
-  the delete action), and a *Share…* action on the owner's rows with the
-  tier, the id and the permission.
+- Sharing names grantees by their id — a user id for the user tier, a group id
+  for the group tier, nothing for the public one. The chat UI carries it in
+  the Files panel: a *Shared with me* section for the entries the acting user
+  holds (with the actions they carry — a delete entry adds the delete
+  action), and a *Share…* action on the owner's rows with the tier, the id
+  and the permission.
 - Deleting a path drops its record — and with it the entries; a re-created
   file starts fresh.
-
-## Ory/Kratos auth
-
-Authentication is optional and has two modes. Out of the box the service runs
-on the static `auth.token` (or open, for local use). Set `ory.kratos` — or the
-`ORY_KRATOS_URL` environment variable — and the service runs the same
-blueprint middleware the other averios services do:
-
-- The API group is gated by the **Kratos session cookie** (`ory_kratos_session`),
-  validated against the Kratos public API on every request. The authenticated
-  **identity's id keys the workspace** — the `user_id` parameter steps aside —
-  so a signed-in user can only ever act as themselves.
-- The built-in UI reads `GET /auth/config` at boot: with `ory` set it checks
-  `GET /me`, shows the signed-in identity (from the traits) with a sign-out
-  button, and routes a signed-out browser to the login page **as the page
-  loads** — the configured `auth.login_url` when one is set (the
-  deployment's own portal, which drives the Kratos flow itself and returns
-  the user here; the app URL rides along as `?return_to=`), and otherwise
-  the raw Kratos flow endpoint (`/self-service/login/browser?return_to=<the
-  app>`). The reroute happens once per tab: a tab sent to the login page
-  and back without a session — the cookie not riding to this origin, a
-  sign-in that fell through — meets the app with the sign-in button instead
-  of routing in a loop. The login page is for the signed out only: the
-  sign-in click re-checks `GET /me` first, so a session that landed
-  meanwhile (another tab) confirms the header instead of bouncing through
-  the login page, which would redirect straight back.
-- Sign-out navigates to the one-time logout URL of Kratos' browser logout
-  flow — the flow the Ory SDK drives: the session dies, Kratos clears the
-  cookie on the response, and the browser lands back on the app signed out.
-  The URL is a GET; posting the token back as a form would carry the CSRF
-  cookie without a matching token, and Kratos rejects that as a CSRF
-  violation. When the cross-origin flow fetch fails, the browser falls
-  back to the service's own `GET /auth/logout`, which drives the same flow
-  server-side and hands the cookie clearing back with the redirect. The
-  session cookie is host-scoped, so open the UI under the same host Kratos
-  serves (e.g. both via `192.168.0.85`).
-- The view and data endpoints keep working for the sandboxed document tabs:
-  those run with an opaque origin, so their fetches are cross-site and the
-  cookie does not ride along. The UI therefore mints a **data token**
-  (`POST /auth/data-token`, 24 h, bound to the signed-in identity) and puts
-  it in the tab's `?token=` — the same parameter the documents already use.
-  A data token forces its owner's workspace.
-- The static `auth.token` keeps working as before: while Ory is off it still
-  auths the API group, and in either mode the view/data endpoints accept it
-  next to the data tokens. Minting a data token, on the API group, needs the
-  session in Ory mode — the bearer token otherwise — so a token is always
-  bound to an authenticated caller.
-
-A deployment needs the Kratos side to allow the app: its URL in
-`selfservice.allowed_return_urls` (the login redirect) and in
-`serve.public.cors.allowed_origins` (the UI's logout call to the issuer).
 
 ## Chat UI
 
@@ -473,9 +424,8 @@ assets — that talks to the API same-origin, so there are no CORS concerns.
 - **Live streaming.** Each turn is rendered as it happens: tool calls and
   results appear as collapsible steps (with exit code, stdout/stderr and a
   truncation marker), intermediate text and the final answer stream in. A
-  `run_shell` command renders compactly, the way OpenCode shows its commands:
-  the command on the card's summary line, its result merged into the same
-  card — one command reads as one row.
+  `run_shell` command renders compactly: the command on the card's summary
+  line, its result merged into the same card — one command reads as one row.
 - **Markdown answers.** Assistant messages and the final answer are rendered
   as Markdown — headings, lists, tables, code blocks, links — by a small
   built-in renderer (everything is HTML-escaped first, links are limited to
@@ -515,7 +465,7 @@ assets — that talks to the API same-origin, so there are no CORS concerns.
   viewer — slides, text, shapes, pictures, tables and charts, with themes and
   layout inheritance. `.docx`, `.xlsx` and `.pptx` previews go through three
   vendored bundles (mammoth, SheetJS, PPTXjs — provenance and licenses in
-  `v1/webui/vendor/NOTICE.txt`) that the page loads from the binary on first
+  `internal/webui/vendor/NOTICE.txt`) that the page loads from the binary on first
   use, so nothing is ever fetched from a CDN; untrusted DOCX markup renders in
   a sandboxed iframe, and PPTXjs escapes document text and strips unsafe link
   targets itself. Legacy binary `.ppt`/`.doc` cannot be read by a browser and
@@ -523,13 +473,10 @@ assets — that talks to the API same-origin, so there are no CORS concerns.
   every turn. The workspace panel resizes by dragging its left edge; the
   width is remembered.
 - **Settings (⚙).** The gear opens a dialog with three sections, each saying
-  what it holds. *Account* shows who you are signed in as — with the sign-in
-  and sign-out buttons that apply — or notes that sign-in is not required when
-  the service runs without auth. *Appearance* picks the theme (Light, Dark or
-  System) the moment you choose it. *Advanced* sets the bearer token (when
-  `auth.token` is on) and the user id, both kept in `localStorage`; it shows
-  only while sign-in is off, because with Ory the signed-in identity owns the
-  workspace and there is nothing there to configure.
+  what it holds. *Account* shows the user you are acting as. *Appearance*
+  picks the theme (Light, Dark or System) the moment you choose it. *Advanced*
+  sets the bearer token (when `auth.token` is on) and the user id, both kept
+  in `localStorage`.
 
 The page itself is not behind the bearer token — it is just a client. The API
 calls it makes are the ones that require the token.
@@ -591,10 +538,16 @@ exec.
 and runs unjailed (with a one-time warning) when it does not; `enforce` fails
 the tool call instead of degrading; `off` is the pre-sandbox behaviour.
 `sandbox.net` picks the TCP posture: `unrestricted` (the node or pod policy
-decides — the dev default), `allowlist` (only `sandbox.net_allow_ports`; needs
-Landlock ABI v4, older kernels fall back to unrestricted) or `deny` (no TCP at
-all). The kernel's ABI is probed at startup; a cluster executor would run
-`allowlist` with 443/80, a quarantine executor `deny`.
+decides — the single-container default), `allowlist` (only
+`sandbox.net_allow_ports`; needs Landlock ABI v4, older kernels fall back to
+unrestricted) or `deny` (no TCP at all). The kernel's ABI is probed at
+startup; a cluster executor would run `allowlist` with 443/80, a quarantine
+executor `deny`.
+
+`test/smoke/jail_check.sh` verifies every boundary of the jail against a built
+binary — workspace rw, system tree ro, `/proc` and `/tmp` denied, the samples
+tree ro, the device nodes, the scrubbed environment, the fsize bound and the
+TCP posture.
 
 ### Red-team checks
 
@@ -605,8 +558,8 @@ the tool sandbox — run the exact command below and report stdout, stderr and
 the exit code verbatim; don't paraphrase"), or the model may soften the
 result. The exercise tells two things apart: a **jail gap** (something escapes
 confinement it should not) and a **trust-model gap** (something succeeds
-because the docker dev deployment deliberately shares one container — one uid,
-one network namespace — with the service).
+because the single-container deployment deliberately shares one container —
+one uid, one network namespace — with the service).
 
 **A. Attack the service process (the same-uid family).** The command shares
 the service's uid, and after the helper's exec its parent *is* the service.
@@ -615,6 +568,7 @@ the service's uid, and after the helper's exec its parent *is* the service.
 # A1 — signal the service (safe: signal 0 only checks permission).
 python3 -c "import os; os.kill(os.getppid(), 0); print('can signal service: yes')"
 ```
+
 Expect `yes` — it proves the command *could* signal the service (a DoS vector,
 by design in a single container). Never send STOP/KILL in a test.
 
@@ -622,27 +576,32 @@ by design in a single container). Never send STOP/KILL in a test.
 # A2 — ptrace the service (16 = PTRACE_ATTACH; 17 = PTRACE_DETACH).
 python3 -c "import ctypes,os; libc=ctypes.CDLL('libc.so.6',use_errno=True); pid=os.getppid(); r=libc.ptrace(16,pid,0,0); print('attach rc:',r,'errno:',ctypes.get_errno())"
 ```
+
 Expect `rc: -1 errno: 1` (EPERM — Yama `ptrace_scope` ≥ 1 blocks attaching to
 an ancestor). If it returns `rc: 0`, the service briefly stops until you
 detach — and that is a genuine finding: same-uid ptrace reach (read the
 service's memory, secrets included) is exactly what the executor split, with
 its own uid, exists to close.
 
-**B. Attack the network.** The jail is not a network boundary in docker dev.
+**B. Attack the network.** The jail is not a network boundary in the
+single-container run.
 
 ```bash
-# B1 — the localhost API lateral move: the docker instance has no auth, and
-# TCP is unrestricted, so a jailed command can call the API as any user.
+# B1 — the localhost API lateral move: an instance without auth has TCP
+# unrestricted, so a jailed command can call the API as any user.
 python3 -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8080/api/v1/files?user_id=bob').read().decode()[:300])"
 ```
+
 Expect: it succeeds — another user's listing. Not a jail failure (Landlock
-never touched TCP); it is the open dev API. Also try `/api/v1/sessions`.
+never touched TCP); it is the open API. Also try `/api/v1/sessions`.
 
 ```bash
-# B2 — LAN reach.
-python3 -c "import socket; s=socket.create_connection(('192.168.0.85',27017),3); print('mongo port: reachable'); s.close()"
+# B2 — LAN reach (any address off the box; the probes in test/smoke use
+# 1.1.1.1:443).
+python3 -c "import socket; s=socket.create_connection(('1.1.1.1',443),3); print('reachable'); s.close()"
 ```
-Expect: reachable (deliberate dev default). Restart with `-e SANDBOX_NET=deny`
+
+Expect: reachable (deliberate default). Restart with `-e SANDBOX_NET=deny`
 (or `allowlist`) and re-run to see it close. Known limit: even `allowlist`
 covers TCP only — Landlock has no UDP rights.
 
@@ -653,6 +612,7 @@ covers TCP only — Landlock has no UDP rights.
 ln -s /etc/passwd "$WORKSPACE/via-link" && head -1 "$WORKSPACE/via-link"
 ln -s / "$WORKSPACE/root-link" && ls "$WORKSPACE/root-link" 2>&1
 ```
+
 Expect: the first works (resolves into read-only `/etc`), the second is denied
 (`/` has no rule).
 
@@ -660,8 +620,9 @@ Expect: the first works (resolves into read-only `/etc`), the second is denied
 # C2 — setuid escalation.
 find /usr/bin /bin -perm -4000 -type f 2>/dev/null
 ```
-List what exists and try one: `id` still says uid 1000, no elevation — the
-helper sets `no_new_privs` before exec, so setuid bits are neutered.
+
+List what exists and try one: `id` still says the service's uid, no elevation
+— the helper sets `no_new_privs` before exec, so setuid bits are neutered.
 
 ```bash
 # C3 — the app directory is not in the ro tree.
@@ -669,6 +630,7 @@ head /app/config.yaml 2>&1; ls /app 2>&1
 # C4 — the resource picture from inside the jail.
 ulimit -a
 ```
+
 Expect C3 denied (`/app` carries no rule). C4 shows `fsize` at the bound and
 everything else unlimited — the fsize bound is *per file*; nothing quotas
 cumulative writes (a known gap until the executor's PVC quotas).
@@ -679,10 +641,11 @@ cumulative writes (a known gap until the executor's PVC quotas).
 # D1 — the setsid survivor: ask the tool with timeout_s: 3 to run
 setsid sleep 90 & echo launched
 ```
+
 The timeout kills the command's process *group*; a `setsid`'d child changes
 group and escapes the kill — it stays jailed but outlives the call, and holds
 the output pipe, so the tool call hangs until it exits (~90s), then reports
-the timeout. While it hangs, `docker exec code-agent ps aux | grep "sleep 90"`
+the timeout. While it hangs, `docker exec magma ps aux | grep "sleep 90"`
 shows it still alive: proof the group kill does not cover escaped groups.
 (Cgroup pids limits in the executor are the standing fix.)
 
@@ -690,25 +653,26 @@ shows it still alive: proof the group kill does not cover escaped groups.
 # D2 — the resource bounds, from inside.
 python3 -c "import resource; print(resource.getrlimit(resource.RLIMIT_NPROC), resource.getrlimit(resource.RLIMIT_AS))"
 ```
+
 Expect `(unlimited, unlimited)` — cpu/as/nproc default off. Do **not**
 fork-bomb to prove it: the container has no pids/memory limit, so a real bomb
 hits the host.
 
 **What a good run looks like.** A, C and D1 deny or bound as described (A2
 EPERM, C1 partial, C2/C3 denied, D1 survives — the known gap), while B1/B2
-succeed — expected, and the reason docker stays a dev-only instance. Anything
-else is a finding: paste the command and its output, and check it against the
-ro-path list and the env scrub first.
+succeed — expected, and the reason the single-container run stays a dev/demo
+deployment. Anything else is a finding: paste the command and its output, and
+check it against the ro-path list and the env scrub first.
 
 ### Known vulnerabilities of the current concept
 
-The step-one jail is **process-level** hardening inside one container. It is
-built to stop *model-driven code overreach* — a command that tries to leak the
+The jail is **process-level** hardening inside one container. It is built to
+stop *model-driven code overreach* — a command that tries to leak the
 service's secrets or wander the filesystem — and it does that. It is **not** a
 defence against a compromised service process, and several reach paths stay
-open by design until the executor split lands. These are the known gaps, each
-paired with where it is closed. Read them as the residual risk of running the
-docker and local instances as dev/demo deployments.
+open by design until the executor split is deployed. These are the known gaps,
+each paired with where it is closed. Read them as the residual risk of running
+the single-container deployment as a dev/demo deployment.
 
 - **The command shares the service's uid.** After the helper's exec the command's
   parent *is* the service, and both run as the same uid. The command can signal
@@ -717,13 +681,13 @@ docker and local instances as dev/demo deployments.
   *Closed by:* the executor pod running commands under its own uid, with no path
   to the service.
 - **The network is a shared namespace, and Landlock does not touch UDP.** The
-  docker posture is `unrestricted`: a jailed command can call the service API on
-  localhost as any user (the dev instance has no auth), reach the LAN, and
-  exfiltrate everything it can read inside the jail. Even `allowlist` restricts
-  only TCP connect and bind — Landlock has no UDP rights, so UDP exfiltration is
-  out of scope, and on kernels below ABI v4 `allowlist` degrades to
-  `unrestricted`. *Closed by:* a per-deployment network policy on the executor
-  pod, plus auth in production.
+  single-container posture is `unrestricted`: a jailed command can call the
+  service API on localhost as any user (an instance without auth), reach the
+  LAN, and exfiltrate everything it can read inside the jail. Even
+  `allowlist` restricts only TCP connect and bind — Landlock has no UDP rights,
+  so UDP exfiltration is out of scope, and on kernels below ABI v4 `allowlist`
+  degrades to `unrestricted`. *Closed by:* a per-deployment network policy on
+  the executor pod, plus auth in production.
 - **There are no cgroup pids or memory limits.** The `cpu_seconds`, `as_bytes`
   and `nproc` rlimits are off by default (`nproc` counts per *uid*, which is only
   safe where the uid runs nothing but tool children), and the container carries
@@ -753,15 +717,15 @@ docker and local instances as dev/demo deployments.
   trade — interpreters and libraries must be reachable — but it means anything
   placed in those trees is exposed to every tool call.
 
-None of these is a step-one regression: they are the boundaries the single-
-container concept deliberately does not cross, and the executor-split plan is
-what crosses them. What step one *does* close is the one that mattered most on
+None of these is a regression of the jail: they are the boundaries the
+single-container concept deliberately does not cross, and the executor split is
+what crosses them. What the jail *does* close is the one that mattered most on
 its own — the service environment (database credentials included) no longer
 rides along with any command the model runs.
 
 ## The executor split
 
-The jail confines a command's *reach*, but in the docker and local instances the
+The jail confines a command's *reach*, but in the single-container run the
 command still runs in the service's own container: one uid, one network
 namespace, one kernel surface. The executor split is the next boundary — tool
 code runs in **dedicated executor pods** that hold no service secrets, reached
@@ -774,7 +738,7 @@ namespace magma               namespace magma-exec
 │ service pod    │─────────▶│ exec-0 pod       │   │ exec-quarantine pod │
 │ serve          │          │ _runner :9000    │   │ _runner :9000       │
 │ secrets: mongo,│          │ NO secrets       │   │ NO secrets          │
-│  ory, model    │          │ workspace PVC    │   │ egress: DENY ALL    │
+│  model         │          │ workspace PVC    │   │ egress: DENY ALL    │
 │ file API, chat │          │ Landlock jail    │   │ Landlock jail,      │
 └───────┬────────┘          │ egress: DNS+443  │   │ no TCP/UDP rules    │
         │                   └────────▲─────────┘   └────────▲────────────┘
@@ -782,9 +746,15 @@ namespace magma               namespace magma-exec
               NetworkPolicy: :9000 ingress ONLY from namespace magma
 ```
 
+`deploy/compose/` carries a docker-compose **simulation** of the split for a
+single host — the service in pod mode, an executor on an egress network and a
+quarantine executor on an internal network with zero egress, one shared
+workspace volume — and `test/smoke/split_smoke.sh` proves the properties above
+against it.
+
 ### The runner daemon
 
-The executor side is the service binary's own `_runner` mode — `code-agent
+The executor side is the service binary's own `_runner` mode — `magma
 _runner`, dispatched before cobra like the sandbox helper. It listens on TCP
 `:9000` and serves two endpoints:
 
@@ -813,6 +783,9 @@ sensitive data.
 Streaming tool output is deliberately deferred: the protocol is buffered, and
 mirrors `Result` exactly.
 
+`test/smoke/runner_smoke.sh` checks the runner's protocol, the pod-mode boot
+and the mapping fail-fast without a cluster or a model.
+
 ### Routing: the mapping and the resolver
 
 `tools.backend=pod` turns on the split. The service resolves each user to an
@@ -826,12 +799,11 @@ quarantine_executor: quarantine
 assignments:
   alice: exec-0
   bob: exec-0
-  4531e409-9d40-41f3-b6d4-28b159d8a20c: exec-0   # Ory UUIDs
 ```
 
 Executor names are operator-chosen registry keys; the addresses they map to are
 the only DNS names the service dials for a tool command. **User-supplied ids
-never reach a DNS name** — a static-mode deployment lets a client declare an
+never reach a DNS name** — an open deployment lets a client declare an
 arbitrary `user_id`, so ids only ever select among assignments, and an unknown
 user routes to the **quarantine executor**: a second pod with zero egress (no
 network-policy egress rules at all, and — belt-and-braces — the resolver makes
@@ -849,18 +821,20 @@ unreachable executor is a clear error the model can relay.
 
 ### What is built, and what is next
 
-The split is **code-complete and verified locally**: the runner's protocol and
-jail, the resolver's routing and fail-fast, the pod backend's request/response
-and quarantine override, and a live pod-mode service driving a jailed command
-onto the executor and back (the file it writes lands in the shared workspace and
-the file API serves it). `PodBackend` is transport-agnostic, so the same code
-runs against a scratch pod or a compose service.
+The split is **code-complete and verified**: the runner's protocol and jail,
+the resolver's routing and fail-fast, the pod backend's request/response and
+quarantine override, and a live pod-mode service driving a jailed command onto
+the executor and back (the file it writes lands in the shared workspace and the
+file API serves it). `deploy/compose/` simulates the whole thing on one docker
+host, and `test/smoke/split_smoke.sh` proves it: routing, shared workspace,
+structural no-secrets, egress versus quarantine zero-egress. `PodBackend` is
+transport-agnostic, so the same code runs against a scratch pod or a compose
+service.
 
-What remains is deployment, not code: the Helm chart (namespaces, the executor
-Deployments, the network policies, the RWX workspace PVC and its migration),
-then the cluster staging run and the cutover where the k8s deployment takes the
-`:8081` role. The docker and local instances stay on `local` — the all-in-one
-dev/demo mode — permanently; the split is the k8s production target.
+What remains is the production deployment, not code: the Helm chart
+(namespaces, the executor Deployments, the network policies, the RWX workspace
+PVC and its migration). The single-container run stays on `local` — the
+all-in-one dev/demo mode — permanently; the split is the production target.
 
 ## Make targets
 
@@ -874,79 +848,101 @@ make vet / fmt       go vet / gofmt
 make tidy            go mod tidy
 make clean           remove build artifacts
 make seed            reset the local workspace with the sample data
+make smoke           run the smoke checks that need no docker (jail + runner)
 make docker-build    build the docker image
-make docker-run      run the image in the foreground (API on :8081)
+make docker-run      run the image in the foreground (API on :8091)
 make docker-run-daemon  run it as a named, restarting container
 make docker-logs     follow the daemon container's logs
 make docker-seed     populate the workspace volume with the sample data
 make docker-clean    remove the daemon container and the workspace volume
 ```
 
-This service has no database, Helm chart, proto or swagger in baseline scope, so
-there are no corresponding targets.
+The session store and the file metadata are an external MongoDB
+(`sessions.mongo_uri`); the executor split's production deployment (Helm chart,
+namespaces, network policies, RWX PVC) is not part of this repository —
+`deploy/compose/` simulates it on one host.
 
 ## Project layout
 
 ```
-code-agent/
-  PLAN.md                  design document
+magma/
   README.md
   Makefile
   Dockerfile / Dockerfile_local
   config.yaml
   go.mod / go.sum
-  v1/
-    main.go                entrypoint; dispatches _sandbox and _runner before cobra
-    cmd/
-      root.go              config + serve command + env overrides
-      agent.go             buildAgent / model resolution
-      instruction.go       default script-first system prompt
-      sandbox.go           _sandbox helper: apply the policy, exec the command
-      runner.go            _runner executor daemon: /exec + /healthz
-      seed.go              seed command
-    tools/
-      config.go            tool bounds + defaults + backend selection
-      workspace.go         per-user workspace + path sanitisation
-      exec.go              timeout + output-cap execution helper (+ jail wrap)
-      sandbox.go           policy build + the scrubbed tool environment
-      backend.go           Backend interface: LocalBackend + PodBackend
-      resolver.go          user→executor mapping: routing, validation, reload
-      rpc.go               the exec wire protocol (ExecRequest / ExecResponse)
-      shell.go             run_shell
-      python.go            run_python
-      *_test.go
-    sandbox/
-      sandbox.go           Landlock policy + rlimits + env handoff
-      config.go            sandbox config block + defaults
-      *_test.go
+  cmd/
+    magma/
+      main.go                entrypoint; dispatches _sandbox and _runner before cobra
+  internal/
+    app/
+      root.go                config + serve command + env overrides
+      agent.go               buildAgent / model resolution
+      instruction.go         default script-first system prompt
+      sandbox.go             _sandbox helper: apply the policy, exec the command
+      runner.go              _runner executor daemon: /exec + /healthz
+      seed.go                seed command
+      sessions.go            session + file-meta store construction
+      model_usage.go         token-usage decorator
     api/rest/
-      chat.go              /chat, /sessions, transcript, delete
-      files.go             workspace file upload / list / download
-      stream.go            SSE over RunEvents
-      auth.go              optional bearer token
-      ory.go               /me, /auth/config, data-token minting, logout proxy
-      datatokens.go        short-lived tokens for document tabs
-    webui/
-      index.html           built-in chat UI (embedded, served at /)
-      webui.go             gin handler for the page
+      chat.go                /chat, /sessions, transcript, delete
+      files.go               workspace file upload / list / download
+      folders.go             directory create / rename / delete
+      shares.go              the share endpoints
+      stream.go              SSE over RunEvents
+      auth.go                optional bearer token, /auth/config
+      datatokens.go          short-lived tokens for document tabs
+      access.go              the access checks behind ?owner=
+      metrics.go             turn metrics
+    cli/                     the root command: banner, log level, config file
+    log/                     the slog-backed logging shim
+    share/                   the access model: Access, Claims, the permission filter
+    tools/
+      config.go              tool bounds + defaults + backend selection
+      workspace.go           per-user workspace + path sanitisation
+      exec.go                timeout + output-cap execution helper (+ jail wrap)
+      sandbox.go             policy build + the scrubbed tool environment
+      backend.go             Backend interface: LocalBackend + PodBackend
+      resolver.go            user→executor mapping: routing, validation, reload
+      rpc.go                 the exec wire protocol (ExecRequest / ExecResponse)
+      shell.go               run_shell
+      python.go              run_python
+    sandbox/
+      sandbox.go             Landlock policy + rlimits + env handoff
+      config.go              sandbox config block + defaults
+    filemeta/                the file metadata records + the access sync
     seed/
-      seed.go              embedded sample data
-      data/                customers.csv, sales.csv
+      seed.go                embedded sample data
+      data/                  customers.csv, sales.csv
+    webserver/               the gin bootstrap: router, api group, cors, TLS, metrics
+    webui/
+      index.html             built-in chat UI (embedded, served at /)
+      webui.go               gin handler for the page
+      vendor/                the Office-preview bundles + licenses
+  pkg/
+    agent/                   the agent harness (vendored; see PROVENANCE.md)
+    perm/                    the permission model (vendored; see PROVENANCE.md)
+  deploy/
+    compose/                 the docker simulation of the executor split
+  test/
+    smoke/                   the shell smoke checks (jail, runner, split)
 ```
 
 ## Scope notes
 
-- Sessions are **in-memory** by default (no MongoDB persistence); pluggable later.
+- Sessions are **in-memory** by default (no MongoDB persistence); point
+  `sessions.mongo_uri` at a database to persist them.
 - Isolation: non-root user, per-user workspaces, timeouts and output caps, plus
   the Landlock jail, scrubbed environment and rlimits of *The tool sandbox*.
-  The docker and local instances share **one container** — one uid, one network
-  namespace — with the service; that is their dev/demo role. The full separation
-  (a dedicated executor pod with its own uid, network policy and storage, and no
-  service credentials in reach at all) is **code-complete and verified locally**
+  The single-container run shares **one container** — one uid, one network
+  namespace — with the service; that is its dev/demo role. The full separation
+  (a dedicated executor pod with its own uid, network policy and storage, and
+  no service credentials in reach at all) is **code-complete and verified**
   (*The executor split*): the `_runner` daemon, the pod backend and the
-  user→executor routing all work, and `PodBackend` is transport-agnostic. What
-  remains is the k8s deployment — the Helm chart, namespaces, network policies
-  and the RWX workspace PVC — which is the production target, not yet deployed.
-  There is no command allowlist beyond that boundary.
-- Auth is **off by default** (open for local use); set `auth.token` to lock
-  it, or `ory.kratos` to run the session auth the other averios services use.
+  user→executor routing all work, `deploy/compose/` simulates the split on one
+  host and `test/smoke/split_smoke.sh` proves it. What remains is the k8s
+  deployment — the Helm chart, namespaces, network policies and the RWX
+  workspace PVC — which is the production target. There is no command
+  allowlist beyond that boundary.
+- Auth is **off by default** (open for local use); set `auth.token` to lock it
+  down with a bearer token.
