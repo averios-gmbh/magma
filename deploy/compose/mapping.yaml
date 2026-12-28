@@ -1,0 +1,21 @@
+# User → executor mapping for the docker split simulation.
+#
+# Executor names are operator-chosen registry keys; the addresses they map to
+# are compose DNS names (container names on the shared networks). A chat turn
+# resolves the request's user_id through here:
+#
+#   - a mapped user routes to that executor (exec-0, which has egress);
+#   - an unmapped user routes to the quarantine executor (zero egress);
+#   - "default" is what a request without a user_id becomes when the API is
+#     open (no auth), so it is mapped too — the built-in chat UI then
+#     exercises exec-0.
+#
+# The service validates this at startup (fail-fast) and rereads it when the file
+# changes, so an edit here takes effect without a restart.
+executors:
+  exec-0: exec-0:9000
+  quarantine: quarantine:9000
+quarantine_executor: quarantine
+assignments:
+  default: exec-0
+  test-user: exec-0

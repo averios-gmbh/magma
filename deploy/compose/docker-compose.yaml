@@ -1,0 +1,146 @@
+# Docker simulation of the executor split, for a single host. It stands in for
+# the k8s production deployment (Helm chart, namespaces, NetworkPolicies, RWX
+# PVC) until that lands:
+#
+#   service     magma serve      backend=pod, holds the secrets (mongo, model),
+#                                serves the chat + file API, routes tool calls
+#                                to an executor over RPC.
+#   exec-0      magma _runner    NO secrets, on an egress network, jailed exec.
+#   quarantine  magma _runner    NO secrets, on an INTERNAL network only
+#                                (no gateway -> no route off-box -> zero egress).
+#
+# All three share one workspace volume, standing in for the RWX PVC: the service
+# writes the user's directory and scripts, the executor runs the command against
+# the same paths, and the file API serves whatever the executor produced.
+#
+# What this reproduces from the cluster design:
+#   - the service/executor split and the RPC path (resolver -> PodBackend -> runner);
+#   - structural "no secrets" on the executors (their env is the runner config,
+#     nothing else — no mongo URI, no auth, no model endpoint);
+#   - shared workspace coherence (one volume, identical /workspace paths);
+#   - quarantine routing for unmapped users, with zero egress via the internal
+#     network AND the pod backend's Landlock net=deny override (belt-and-braces,
+#     exactly as in the cluster);
+#   - executor hardening knobs (non-root, read-only rootfs, dropped caps,
+#     no-new-privileges, memory/cpu/pids bounds) approximating securityContext.
+#
+# What it cannot reproduce: NetworkPolicy egress walls. Docker has no per-port
+# egress filtering, so exec-0's restricted egress (443/80 in the cluster) is
+# instead enforced by the Landlock TCP allowlist inside the jail; and UDP/DNS
+# egress is not walled here the way a cluster NetworkPolicy would wall it. The
+# quarantine's zero-egress is the part that transfers cleanly (internal network).
+#
+# Usage:
+#   make docker-build                          # build magma:latest first
+#   export AGENT_BASE_URL="http://host:8080/v1"  # an OpenAI-compatible endpoint
+#   export AGENT_MODEL="..."                     # the model it serves
+#   export SESSIONS_MONGO_URI="mongodb://..."   # optional; unset = in-memory
+#   docker compose up -d            # service on http://localhost:8084
+#   docker compose down -v          # tear down (drops the volume)
+#
+# The chat turns that drive the executors are model-driven, so the service needs
+# a reachable model endpoint: AGENT_BASE_URL defaults to the docker host gateway
+# (host.docker.internal) on port 8080, the usual dev layout. Sessions fall back
+# to memory when SESSIONS_MONGO_URI is unset; the file sharing needs a database
+# and stays owner-only without one.
+
+name: magma-split
+
+# The runners share this minimal config — the executor's entire world. No
+# service secret appears here by construction.
+x-runner: &runner
+  image: magma:latest
+  command: ["./magma", "_runner"]
+  environment:
+    RUNNER_PORT: "9000"
+    RUNNER_TOKEN: "${RUNNER_TOKEN:-split-token}"
+    LOG_LEVEL: "${LOG_LEVEL:-info}"
+  volumes:
+    - split-workspace:/workspace
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop: ["ALL"]
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  service:
+    image: magma:latest
+    command: ["./magma", "serve"]
+    depends_on:
+      exec-0:
+        condition: service_healthy
+      quarantine:
+        condition: service_healthy
+    ports:
+      - "8084:8080"
+    # host.docker.internal reaches the docker host from inside the container,
+    # on Linux as well as Docker Desktop.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      TOOLS_BACKEND: "pod"
+      TOOLS_EXECUTOR_MAPPING: "/mapping/mapping.yaml"
+      TOOLS_RUNNER_TOKEN: "${RUNNER_TOKEN:-split-token}"
+      TOOLS_WORKSPACE_ROOT: "/workspace"
+      AGENT_BASE_URL: "${AGENT_BASE_URL:-http://host.docker.internal:8080/v1}"
+      AGENT_MODEL: "${AGENT_MODEL:-Qwen4-35B-A3B-NVFP4}"
+      SESSIONS_MONGO_URI: "${SESSIONS_MONGO_URI:-}"
+    volumes:
+      - split-workspace:/workspace
+      - ./mapping.yaml:/mapping/mapping.yaml:ro
+    networks:
+      - split-net        # egress: the model endpoint, mongo
+      - quarantine-net   # reachability to the quarantine executor
+    # The service keeps its writable rootfs: it is the side that holds the
+    # secrets, and hardening it is the k8s deployment's concern. The untrusted
+    # executors below are the hardened ones.
+
+  exec-0:
+    <<: *runner
+    environment:
+      RUNNER_PORT: "9000"
+      RUNNER_TOKEN: "${RUNNER_TOKEN:-split-token}"
+      LOG_LEVEL: "${LOG_LEVEL:-info}"
+      EXECUTOR_NAME: "exec-0"
+    networks:
+      - split-net        # on the egress network, like a real executor pod
+    mem_limit: 1g
+    cpus: "1.0"
+    pids_limit: 256
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/healthz', timeout=2)\""]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+      start_period: 1s
+
+  quarantine:
+    <<: *runner
+    environment:
+      RUNNER_PORT: "9000"
+      RUNNER_TOKEN: "${RUNNER_TOKEN:-split-token}"
+      LOG_LEVEL: "${LOG_LEVEL:-info}"
+      EXECUTOR_NAME: "quarantine"
+    networks:
+      - quarantine-net   # internal only: no gateway, no route off-box
+    mem_limit: 512m
+    cpus: "0.5"
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/healthz', timeout=2)\""]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+      start_period: 1s
+
+networks:
+  split-net:
+    driver: bridge
+  quarantine-net:
+    driver: bridge
+    internal: true   # no gateway: containers here cannot reach off-box networks
+
+volumes:
+  split-workspace:

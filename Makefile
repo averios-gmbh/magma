@@ -5,7 +5,7 @@ LOCAL_WEB_PORT=8091
 CONTAINER_WEB_PORT=8080
 LOCAL_DOCKERFILE=Dockerfile_local
 
-.PHONY: help build build-cli run test vet fmt tidy clean seed \
+.PHONY: help build build-cli run test vet fmt tidy clean seed smoke \
 	docker-build docker-run docker-run-daemon docker-logs docker-seed docker-clean
 
 help: ## Show this help
@@ -41,6 +41,10 @@ clean: ## Remove build artifacts
 
 seed: ## Reset the local workspace with the embedded sample data
 	go run ./cmd/magma seed --force
+
+smoke: build-cli ## Run the smoke checks that need no docker (jail + runner)
+	test/smoke/jail_check.sh bin/magma
+	test/smoke/runner_smoke.sh
 
 # --- Docker ------------------------------------------------------------------
 # There is no Helm chart, proto or swagger in baseline scope, so there are no
