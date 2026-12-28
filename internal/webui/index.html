@@ -5,11 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>magma</title>
 <style>
-  /* The KME palette and the surface/ink tokens — the same variables
-     sales-assistant-web paints with. Light is the default; the dark theme
-     swaps them under the .dark class on <html>, the way the tenant app
-     does it. The brand red leads: navigation active states, primary
-     buttons, the focus ring, the selection. */
+  /* The surface/ink palette. Light is the default; the dark theme swaps
+     the variables under the .dark class on <html>. The brand red leads:
+     navigation active states, primary buttons, the focus ring, the
+     selection. */
   :root{
     --bg:#f8f9fa;            /* the page: the sunken surface */
     --panel:#ffffff;         /* cards, the header, the panels */
@@ -769,9 +768,8 @@ async function initAuth(){
 
 // --- theme -------------------------------------------------------------------
 // The tenant look: light by default, dark under the .dark class on <html>,
-// following the system preference until the header toggle says otherwise —
-// the way sales-assistant-web carries its theme. The toggle flips light and
-// dark explicitly and remembers the choice.
+// following the system preference until the header toggle says otherwise.
+// The toggle flips light and dark explicitly and remembers the choice.
 const THEME_KEY = "ca.theme";
 const THEME_ICON_SUN = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/></svg>';
 const THEME_ICON_MOON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';

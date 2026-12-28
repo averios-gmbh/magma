@@ -90,7 +90,7 @@ func TestMCPToolsetRequiresEndpoint(t *testing.T) {
 
 func TestMCPToolsetBuilds(t *testing.T) {
 	// The toolset connects lazily, so building it does not require a server.
-	toolset, err := MCPToolset("sales-assistant", "1.0.0", "http://127.0.0.1:8081/mcp/sales")
+	toolset, err := MCPToolset("demo", "1.0.0", "http://127.0.0.1:8081/mcp/sales")
 	if err != nil {
 		t.Fatalf("MCPToolset: %v", err)
 	}

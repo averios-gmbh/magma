@@ -17,7 +17,7 @@ func TestEntriesOfTextCallAndResult(t *testing.T) {
 	assistant := &session.Event{ID: "e1", Timestamp: at}
 	assistant.Content = &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{
 		{Text: "let me look"},
-		{FunctionCall: &genai.FunctionCall{Name: "s3_list_objects", Args: map[string]any{"bucket": "kme"}}},
+		{FunctionCall: &genai.FunctionCall{Name: "s3_list_objects", Args: map[string]any{"bucket": "demo-bucket"}}},
 	}}
 
 	entries := entriesOf(assistant)
@@ -30,7 +30,7 @@ func TestEntriesOfTextCallAndResult(t *testing.T) {
 	if entries[1].Kind != "tool_call" || entries[1].Tool != "s3_list_objects" {
 		t.Fatalf("call entry = %+v", entries[1])
 	}
-	if !strings.Contains(entries[1].Arguments, "kme") {
+	if !strings.Contains(entries[1].Arguments, "demo-bucket") {
 		t.Fatalf("call arguments = %q", entries[1].Arguments)
 	}
 

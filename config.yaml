@@ -44,7 +44,7 @@ agent:
   # agent with the built-in shell and Python tools alone.
   mcp_servers: []
   #  - name: sales
-  #    endpoint: "http://sales-assistant:8080/mcp/sales"
+  #    endpoint: "http://mcp-server:8080/mcp/sales"
   #    token: ""
 
 # The bounds of the code-execution tools.
