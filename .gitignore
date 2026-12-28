@@ -1,0 +1,14 @@
+# Build artifacts and local state.
+/bin/
+/workspace/
+/.idea/
+
+# The local config carries deployment-specific values and is not committed.
+/config.local.yaml
+
+# Python bytecode from ad-hoc scripts.
+**/__pycache__/
+*.pyc
+
+# Note: the sample CSVs under v1/seed/data are embedded into the binary and
+# must stay committed, so *.csv is deliberately not ignored here.

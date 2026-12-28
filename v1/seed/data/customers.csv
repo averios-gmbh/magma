@@ -1,0 +1,21 @@
+customer_id,name,country,segment
+C1001,Widget C1001 GmbH,France,Mid-market
+C1002,Widget C1002 GmbH,Italy,SMB
+C1003,CompC1003 SARL,Spain,Enterprise
+C1004,Widget C1004 GmbH,Netherlands,Mid-market
+C1005,Widget C1005 GmbH,Poland,SMB
+C1006,CompC1006 SARL,Austria,Enterprise
+C1007,Widget C1007 GmbH,Belgium,Mid-market
+C1008,Widget C1008 GmbH,Germany,SMB
+C1009,CompC1009 SARL,France,Enterprise
+C1010,Widget C1010 GmbH,Italy,Mid-market
+C1011,Widget C1011 GmbH,Spain,SMB
+C1012,CompC1012 SARL,Netherlands,Enterprise
+C1013,Widget C1013 GmbH,Poland,Mid-market
+C1014,Widget C1014 GmbH,Austria,SMB
+C1015,CompC1015 SARL,Belgium,Enterprise
+C1016,Widget C1016 GmbH,Germany,Mid-market
+C1017,Widget C1017 GmbH,France,SMB
+C1018,CompC1018 SARL,Italy,Enterprise
+C1019,Widget C1019 GmbH,Spain,Mid-market
+C1020,Widget C1020 GmbH,Netherlands,SMB

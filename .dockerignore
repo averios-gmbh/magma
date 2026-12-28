@@ -1,0 +1,14 @@
+# Build context does not need the repo metadata, local artifacts or secrets.
+.git
+.gitignore
+.idea
+bin/
+workspace/
+data/
+config.local.yaml
+**/__pycache__/
+*.pyc
+*.md
+Dockerfile
+Dockerfile_local
+Makefile

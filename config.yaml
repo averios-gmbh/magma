@@ -1,0 +1,136 @@
+# magma configuration.
+#
+# Every value can be overridden by an environment variable (see applyEnvOverrides
+# in v1/cmd/root.go), so a container can be repointed without a mounted config:
+#   AGENT_BASE_URL, AGENT_MODEL, AGENT_PROVIDER, AGENT_API_KEY, AGENT_API_KEY_ENV,
+#   AGENT_INSTRUCTION, AGENT_MAX_STEPS, AGENT_TURN_TIMEOUT_S,
+#   TOOLS_WORKSPACE_ROOT, TOOLS_TIMEOUT_DEFAULT_S, TOOLS_TIMEOUT_MAX_S,
+#   TOOLS_MAX_OUTPUT_BYTES, TOOLS_PYTHON_BIN, TOOLS_SHELL_BIN,
+#   TOOLS_BACKEND, TOOLS_EXECUTOR_MAPPING, TOOLS_RUNNER_TOKEN,
+#   SANDBOX_MODE, SANDBOX_NET,
+#   FILES_MAX_UPLOAD_BYTES, FILES_MAX_DATA_BYTES, FILES_META_COLLECTION,
+#   SESSIONS_MONGO_URI, SESSIONS_MONGO_DATABASE,
+#   SESSIONS_MONGO_COLLECTION, WEB_ADDRESS, WEB_PORT, AUTH_TOKEN.
+
+app_name: magma
+log_level: info
+
+# The HTTP server. The agent API lives under api_prefix; health is at the root.
+web:
+  address: "0.0.0.0"
+  port: 8080
+  api_prefix: /api/v1
+  health_endpoint: /health
+
+# The agent: the model it runs on and the bounds of a turn.
+agent:
+  # Provider family: "openai" (any OpenAI-compatible endpoint) or "gemini".
+  provider: openai
+  # The model name the endpoint expects.
+  model: Qwen4-35B-A3B-NVFP4
+  # The API root of the OpenAI-compatible endpoint, e.g. the v1 API root of
+  # a local inference server. Required for the openai provider.
+  base_url: "http://localhost:8080/v1"
+  # The environment variable holding the API key. Empty for a local endpoint
+  # that needs no key.
+  api_key_env: ""
+  # Cap on the model calls of one turn. Zero means the harness default (16).
+  max_steps: 16
+  # Bound on one chat turn in seconds, even if a model call or a tool hangs.
+  turn_timeout_s: 600
+  # Override the built-in system prompt. Empty uses the script-first default.
+  # instruction: ""
+  # Remote MCP servers exposed to the agent as extra toolsets. Empty runs the
+  # agent with the built-in shell and Python tools alone.
+  mcp_servers: []
+  #  - name: sales
+  #    endpoint: "http://sales-assistant:8080/mcp/sales"
+  #    token: ""
+
+# The bounds of the code-execution tools.
+tools:
+  # Where the tool commands run. "local" (the default) runs them as children
+  # of the service process, jailed by the _sandbox helper; "pod" routes them
+  # to dedicated executor pods over RPC, resolved through the mapping below.
+  # The local and docker development instances run "local"; the k8s production
+  # deployment runs "pod".
+  backend: local
+  # The user→executor mapping file (a mounted ConfigMap), required when
+  # backend is "pod". It lists the executors (registry key → address), the
+  # quarantine executor unmapped users are routed to, and the per-user
+  # assignments. See the executor-split plan for the shape.
+  # executor_mapping: /etc/magma/executors.yaml
+  # The shared secret the pod backend sends on every exec call and the
+  # _runner daemon checks (defence-in-depth against a misconfigured network
+  # policy; the network policy is the real boundary). Empty disables the
+  # header — fine for a local test, not for a cluster.
+  # runner_token: ""
+  # The directory the per-session workspaces live below. Each conversation gets
+  # a subdirectory; shared seed data lands in <workspace>/samples.
+  workspace_root: ./workspace
+  # Default and maximum timeout for a command or script, in seconds.
+  timeout_default_s: 60
+  timeout_max_s: 600
+  # Cap on stdout and stderr of a single call, in bytes.
+  max_output_bytes: 65536
+  # The interpreters. Empty means python3 and /bin/sh.
+  # python_bin: python3
+  # shell_bin: /bin/sh
+
+# The jail the tool commands run under. Each command is exec'd through the
+# service binary's hidden _sandbox helper, which applies a Landlock jail
+# (read-write: the user's workspace directory; read-only: the curated system
+# tree; no /proc, no /tmp) plus the rlimits below, then execs the command.
+# The command's environment is a fixed minimal set (PATH, HOME, TMPDIR,
+# WORKSPACE, WORKSPACE_ROOT, locale) — the service's own environment, with
+# its database credentials, never reaches it.
+sandbox:
+  # auto: jail when the kernel supports Landlock, run unjailed (with a
+  # warning) when it does not. enforce: fail the tool call instead. off:
+  # run commands directly, as before.
+  mode: auto
+  # The TCP posture: unrestricted (the node or pod policy decides),
+  # allowlist (only net_allow_ports; needs Landlock ABI v4) or deny (no TCP
+  # at all). The dev instances default to unrestricted; a cluster executor
+  # pod would use allowlist with 443/80, and the quarantine executor deny.
+  net: unrestricted
+  # net_allow_ports: [443, 80]
+  # Extra read-only system paths beyond the curated tree.
+  # ro_paths: []
+  # Resource bounds per command; zero disables a bound. nproc counts per
+  # uid, so it is only safe where the uid runs nothing but tool children.
+  rlimits:
+    cpu_seconds: 0
+    as_bytes: 0
+    nproc: 0
+    fsize_bytes: 536870912
+
+# The workspace file endpoints: what a user may upload into, list and
+# download from the per-user workspaces.
+files:
+  # Cap on the total file content of one upload request, in bytes.
+  # 104857600 is 100 MB.
+  max_upload_bytes: 104857600
+  # Cap on one request body of the data endpoints (/files/data), in bytes.
+  # Interactive documents store small payloads; 1048576 is 1 MB.
+  max_data_bytes: 1048576
+  # The collection holding the file metadata — the access grants the share
+  # endpoints manage. It rides on the sessions' mongo_uri and mongo_database:
+  # an empty mongo_uri turns the metadata off and the workspaces stay
+  # owner-only, no sharing.
+  meta_collection: workspace_files
+
+# Where conversations are stored, so the Sessions panel can list and reuse
+# them after a restart. An empty mongo_uri keeps the sessions in memory only:
+# they die with the process. When the server needs credentials, keep them out
+# of this committed file: name the full URI (user:password@host/...) through
+# SESSIONS_MONGO_URI.
+sessions:
+  mongo_uri: ""
+  mongo_database: magma
+  mongo_collection: sessions
+
+# The optional API auth. Empty token leaves the API open (local use); a
+# deployment sets it and clients send "Authorization: Bearer <token>".
+auth:
+  token: ""

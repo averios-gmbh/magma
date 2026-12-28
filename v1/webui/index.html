@@ -1,0 +1,3054 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>magma</title>
+<style>
+  /* The KME palette and the surface/ink tokens — the same variables
+     sales-assistant-web paints with. Light is the default; the dark theme
+     swaps them under the .dark class on <html>, the way the tenant app
+     does it. The brand red leads: navigation active states, primary
+     buttons, the focus ring, the selection. */
+  :root{
+    --bg:#f8f9fa;            /* the page: the sunken surface */
+    --panel:#ffffff;         /* cards, the header, the panels */
+    --panel2:#f1efec;        /* hover and tinted rows */
+    --border:#e6e3df; --border-strong:#d5d0ca;
+    --text:#2b2b2b;          /* the ink */
+    --muted:#6c757d; --faint:#9a9a9a;
+    --accent:#e40000; --accent-dark:#b10000;
+    --accent-soft:#ffe7e7; --accent-ink:#b10000;
+    --charcoal:#2b2b2b;      /* the navigation bar, in both themes */
+    --copper:#9d6c64;        /* the avatar disc */
+    --ok:#1e7e34; --err:#bd2130; --warn:#9c6504;
+    --danger:#dc3545; --danger-dark:#bd2130;
+    --code:#f6f7f8;          /* code and monospace surfaces */
+    --shadow-card:0 1px 2px rgba(43,43,43,.04),0 1px 3px rgba(43,43,43,.06);
+    --shadow-panel:0 12px 32px -8px rgba(43,43,43,.18),0 4px 8px -4px rgba(43,43,43,.08);
+  }
+  .dark{
+    --bg:#181818; --panel:#232323; --panel2:#2d2d2d;
+    --border:#3a3a3a; --border-strong:#4a4a4a;
+    --text:#f2f2f2; --muted:#a8a8a8; --faint:#808080;
+    --accent-soft:rgba(228,0,0,.16); --accent-ink:#ff6969;
+    --ok:#4ac26e; --err:#ff6a7a; --warn:#ffc107;
+    --code:#1b1b1b;
+    --shadow-card:0 1px 2px rgba(0,0,0,.3),0 1px 3px rgba(0,0,0,.24);
+    --shadow-panel:0 12px 32px -8px rgba(0,0,0,.55),0 4px 8px -4px rgba(0,0,0,.4);
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0;background:var(--bg);color:var(--text);
+    font:14px/1.5 'Inter var',Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+    font-feature-settings:'cv02','cv03','cv04','cv11';
+    height:100vh;overflow:hidden;
+  }
+  button{font:inherit;cursor:pointer}
+  pre{margin:0;white-space:pre-wrap;word-break:break-word}
+  /* Thin, tenant-consistent scrollbars on every pane. */
+  *{scrollbar-width:thin;scrollbar-color:var(--border-strong) transparent}
+  ::selection{background:rgba(228,0,0,.25)}
+  :focus-visible:not(textarea){outline:2px solid var(--accent);outline-offset:2px}
+
+  /* the app shell: the navigation on the left, the page on the right */
+  #shell{display:flex;height:100%}
+
+  /* the navigation bar: the charcoal column on the left */
+  #nav{
+    width:256px;flex:0 0 auto;background:var(--charcoal);color:#fff;
+    display:flex;flex-direction:column;height:100%;
+  }
+  .nav-brand{
+    height:64px;flex:0 0 auto;display:flex;align-items:center;gap:12px;
+    padding:0 16px;border-bottom:1px solid rgba(255,255,255,.1);
+  }
+  .nav-logo{
+    width:36px;height:36px;flex:0 0 auto;border-radius:8px;background:var(--accent);
+    display:flex;align-items:center;justify-content:center;color:#fff;
+  }
+  .nav-brand-text{min-width:0}
+  .nav-title{
+    margin:0;font-size:14px;font-weight:700;line-height:1.25;letter-spacing:.02em;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  }
+  .nav-sub{
+    margin:0;font-size:11px;font-weight:500;line-height:1.25;
+    text-transform:uppercase;letter-spacing:.14em;color:rgba(255,255,255,.5);
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  }
+  .nav-body{flex:1;overflow-y:auto;padding:16px 12px}
+  .nav-section{
+    margin:0;padding:0 12px 8px;font-size:11px;font-weight:700;
+    text-transform:uppercase;letter-spacing:.14em;color:rgba(255,255,255,.4);
+  }
+  .nav-items{display:flex;flex-direction:column;gap:2px}
+  .nav-item{
+    display:flex;align-items:center;gap:12px;width:100%;
+    padding:8px 12px;border:none;border-radius:6px;background:none;
+    font-size:14px;font-weight:500;line-height:20px;color:rgba(255,255,255,.75);
+    text-align:left;transition:background .15s,color .15s;
+  }
+  .nav-item:hover{background:rgba(255,255,255,.07);color:#fff}
+  .nav-item.active{background:var(--accent);color:#fff;box-shadow:var(--shadow-card)}
+  .nav-item svg{flex:0 0 auto}
+  .nav-item span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  /* the Sessions entry: a toggle with its refresh beside it, the sub-list
+     below — the chevron turns with the list */
+  .nav-section-row{display:flex;align-items:center;gap:2px}
+  .nav-section-row .nav-item{flex:1;min-width:0}
+  .nav-mini{
+    flex:0 0 auto;background:none;border:none;border-radius:6px;padding:7px;
+    color:rgba(255,255,255,.5);transition:background .15s,color .15s;
+  }
+  .nav-mini:hover{background:rgba(255,255,255,.07);color:#fff}
+  .nav-chevron{transition:transform .15s}
+  .nav-item.active .nav-chevron{transform:rotate(90deg)}
+  /* narrow screens: the navigation shrinks to its icons */
+  @media (max-width:860px){
+    #nav{width:64px}
+    .nav-brand{padding:0 14px}
+    .nav-brand-text,.nav-section,.nav-item span{display:none}
+    .nav-item{justify-content:center;padding:10px}
+  }
+
+  /* the page column: the header bar on top, the content below */
+  #main-col{flex:1;min-width:0;display:flex;flex-direction:column;height:100%}
+  #app-header{
+    height:64px;flex:0 0 auto;display:flex;align-items:center;gap:12px;
+    padding:0 24px;background:var(--panel);border-bottom:1px solid var(--border);
+  }
+  .spacer{flex:1}
+  .badge{
+    display:inline-flex;align-items:center;gap:4px;flex-shrink:0;
+    font-size:11px;font-weight:600;color:var(--muted);background:var(--panel2);
+    border:1px solid var(--border);border-radius:999px;padding:2px 8px;max-width:46vw;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  }
+
+  /* buttons: the tenant variants — ghost by default, solid brand red for
+     the primary action, a red tint for the soft one, solid danger red for
+     the destructive one. */
+  .btn{
+    display:inline-flex;align-items:center;justify-content:center;gap:8px;
+    background:transparent;color:var(--muted);
+    border:1px solid transparent;border-radius:6px;padding:8px 14px;
+    font-size:14px;font-weight:600;line-height:20px;transition:all .15s;
+  }
+  .btn:hover{background:rgba(43,43,43,.05);color:var(--text)}
+  .dark .btn:hover{background:rgba(255,255,255,.08)}
+  .btn:active{transform:scale(.98)}
+  .btn:disabled{opacity:.5;cursor:not-allowed}
+  .btn.icon{padding:8px}
+  .btn.primary{
+    background:var(--accent);border-color:var(--accent);color:#fff;
+    box-shadow:var(--shadow-card);
+  }
+  .btn.primary:hover{background:var(--accent-dark);border-color:var(--accent-dark);color:#fff}
+  .btn.primary:disabled{opacity:.5;cursor:not-allowed}
+  .btn.soft{
+    background:rgba(228,0,0,.06);border-color:rgba(228,0,0,.2);color:var(--accent-ink);
+  }
+  .btn.soft:hover{background:rgba(228,0,0,.1);color:var(--accent-ink)}
+  .btn.danger{
+    background:var(--danger);border-color:var(--danger);color:#fff;
+    box-shadow:var(--shadow-card);
+  }
+  .btn.danger:hover{background:var(--danger-dark);border-color:var(--danger-dark);color:#fff}
+
+  /* settings dialog: the gear opens it — account, appearance and the
+     advanced fields, each section saying what it holds */
+  #settings-modal{
+    position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.55);
+    display:flex;align-items:center;justify-content:center;padding:24px;
+  }
+  #settings-modal.hidden{display:none}
+  #settings-box{
+    width:min(480px,94vw);max-height:86vh;background:var(--panel);
+    border:1px solid var(--border);border-radius:8px;display:flex;
+    flex-direction:column;overflow:hidden;box-shadow:var(--shadow-panel);
+  }
+  #settings-head{
+    display:flex;align-items:center;gap:8px;padding:12px 16px;
+    font-weight:600;border-bottom:1px solid var(--border);
+  }
+  #settings-body{overflow-y:auto}
+  .settings-section{padding:14px 16px;border-bottom:1px solid var(--border)}
+  .settings-section:last-child{border-bottom:none}
+  .settings-title{
+    margin:0 0 10px;font-size:11px;font-weight:700;text-transform:uppercase;
+    letter-spacing:.08em;color:var(--muted);
+  }
+  .settings-section.hidden{display:none}
+  .settings-user-row{display:flex;align-items:center;gap:10px}
+  .settings-user-row .nav-avatar{flex:0 0 auto}
+  .settings-user-text{flex:1;min-width:0;display:flex;flex-direction:column}
+  .su-name{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .su-sub{font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .settings-user-row .btn{margin-left:auto;flex:0 0 auto}
+  .settings-theme{display:flex;gap:6px}
+  .settings-theme button{
+    flex:1;padding:8px 10px;font:inherit;font-size:13px;font-weight:600;cursor:pointer;
+    background:var(--panel);color:var(--text);border:1px solid var(--border-strong);
+    border-radius:6px;transition:all .15s;
+  }
+  .settings-theme button:hover{border-color:var(--accent)}
+  .settings-theme button.active{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-ink)}
+  .settings-note{margin:8px 0 0;font-size:12px;color:var(--muted);line-height:1.5}
+  .settings-field{
+    display:flex;flex-direction:column;gap:4px;margin-top:12px;
+    font-size:12px;font-weight:600;color:var(--muted);
+  }
+  .settings-field input{
+    background:var(--panel);color:var(--text);border:1px solid var(--border-strong);
+    border-radius:6px;padding:8px 12px;font:inherit;font-size:14px;font-weight:400;
+  }
+  .settings-field input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+  #settings-foot{display:flex;justify-content:flex-end;gap:8px;padding:10px 14px;border-top:1px solid var(--border)}
+
+  /* layout: the chat fills the page, the workspace files sit on the
+     right edge; the conversations live in the navigation bar */
+  #content{flex:1;min-height:0;display:flex;overflow:hidden}
+  #files{
+    width:280px;flex:0 0 auto;background:var(--panel);
+    display:flex;flex-direction:column;overflow:hidden;position:relative;
+    border-left:1px solid var(--border);
+  }
+  .side-resizer{
+    position:absolute;top:0;right:0;width:5px;height:100%;cursor:col-resize;z-index:5;
+    touch-action:none;
+  }
+  /* the files panel sits on the right edge: its handle is on the left */
+  #files .side-resizer{right:auto;left:0}
+  .side-resizer:hover,.side-resizer.active{background:var(--accent);opacity:.35}
+  .panel-head{
+    display:flex;align-items:center;justify-content:space-between;
+    padding:10px 14px;border-bottom:1px solid var(--border);font-weight:600;
+  }
+  .head-btns{display:flex;gap:6px}
+  /* the files panel scrolls as one pane: the shared trees and the own tree
+     flow together, no second scroll region. It is a flex column so the own
+     tree grows to fill the room the shared section leaves — its background
+     stays the drop zone that moves a row to the workspace root. */
+  #files-scroll{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column}
+  #file-list{list-style:none;margin:0;padding:6px;flex:1 0 auto}
+  /* the conversation sub-list: sessions hang under the Sessions entry of
+     the navigation bar, on its charcoal — the active one wears the brand */
+  .nav-sessions{list-style:none;margin:2px 0 0;padding:0;display:flex;flex-direction:column;gap:1px}
+  #nav-sessions .session-item{
+    padding:6px 12px;border-radius:6px;cursor:pointer;
+    color:rgba(255,255,255,.75);border-left:2px solid transparent;
+  }
+  #nav-sessions .session-item:hover{background:rgba(255,255,255,.07);color:#fff}
+  #nav-sessions .session-item.active{
+    background:rgba(255,255,255,.1);color:#fff;border-left-color:var(--accent);
+  }
+  #nav-sessions .s-title{font-size:13px;font-weight:500}
+  #nav-sessions .s-meta{font-size:11px;color:rgba(255,255,255,.45)}
+  #nav-sessions .nav-hint{padding:6px 12px;font-size:12px;color:rgba(255,255,255,.45)}
+  .s-title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .s-meta{font-size:12px;color:var(--muted);margin-top:2px}
+  .file-item{display:flex;align-items:flex-start;gap:8px;padding:8px 10px;border-radius:8px}
+  .file-item:hover{background:var(--panel2)}
+  .f-info{flex:1;min-width:0}
+  .f-name{white-space:normal;word-break:break-word}
+  .f-meta{font-size:12px;color:var(--muted);margin-top:2px}
+  .dl-btn{padding:3px 8px;font-size:12px;flex:0 0 auto}
+  .panel-foot{
+    padding:7px 12px;font-size:12px;color:var(--muted);text-align:center;
+    border-top:1px solid var(--border);
+  }
+  #files.drop-active{outline:2px dashed var(--accent);outline-offset:-3px}
+  #drop-overlay{
+    display:none;position:absolute;inset:8px;z-index:6;pointer-events:none;
+    border:2px dashed var(--accent);border-radius:8px;background:rgba(228,0,0,.07);
+    align-items:center;justify-content:center;text-align:center;padding:16px;
+    font-size:13px;
+  }
+  #files.drop-active #drop-overlay{display:flex}
+  .f-previewable{cursor:pointer}
+  .f-previewable:hover{color:var(--accent)}
+  /* files panel: directory tree */
+  #file-list ul{list-style:none;margin:0;padding:0}
+  #file-list li ul{margin-left:22px;padding-left:14px;border-left:1px solid var(--border)}
+  .dir-row{cursor:pointer}
+  .f-arrow{flex:0 0 auto;width:13px;color:var(--muted);font-size:11px}
+  /* drag & drop: the dragged row dims, the folder under the pointer lights up */
+  .dragging{opacity:.4}
+  li.drop-target>.dir-row{outline:2px dashed var(--accent);outline-offset:-2px;background:var(--panel2)}
+  /* right-click context menu for tree rows */
+  #ctx-menu{
+    position:fixed;z-index:70;min-width:170px;padding:4px;
+    background:var(--panel);border:1px solid var(--border);border-radius:8px;
+    box-shadow:var(--shadow-panel);
+  }
+  #ctx-menu.hidden{display:none}
+  .ctx-item{padding:7px 10px;border-radius:7px;cursor:pointer;white-space:nowrap}
+  .ctx-item:hover{background:var(--panel2)}
+  .ctx-item.danger{color:var(--err)}
+  /* dialogs: the move, name, confirm and share dialogs share one shell */
+  #move-modal,#name-modal,#confirm-modal,#share-modal{
+    position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.55);
+    display:flex;align-items:center;justify-content:center;padding:24px;
+  }
+  #move-modal.hidden,#name-modal.hidden,#confirm-modal.hidden,#share-modal.hidden{display:none}
+  #move-box,#name-box,#confirm-box,#share-box{
+    width:min(430px,94vw);background:var(--panel);border:1px solid var(--border);
+    border-radius:8px;display:flex;flex-direction:column;overflow:hidden;
+    box-shadow:var(--shadow-panel);
+  }
+  #move-head,#name-head,#confirm-head,#share-head{padding:12px 16px;font-weight:600;border-bottom:1px solid var(--border);word-break:break-word}
+  #move-list{max-height:46vh;overflow-y:auto;padding:6px}
+  .move-opt{padding:7px 10px;border-radius:8px;cursor:pointer;word-break:break-word}
+  .move-opt:hover{background:var(--panel2)}
+  .move-opt.active{background:var(--accent-soft);outline:1px solid var(--accent)}
+  .move-opt .cur{color:var(--muted);font-size:12px}
+  #name-body{padding:14px 16px}
+  #name-input{
+    width:100%;padding:8px 12px;font:inherit;
+    background:var(--panel);color:var(--text);
+    border:1px solid var(--border-strong);border-radius:6px;
+  }
+  #name-input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+  #confirm-msg{padding:14px 16px;word-break:break-word;line-height:1.5}
+  #move-foot,#name-foot,#confirm-foot,#share-foot{display:flex;justify-content:flex-end;gap:8px;padding:10px 14px;border-top:1px solid var(--border)}
+  /* files panel: the "shared with me" section heads the merged pane; it is a
+     plain block in the one scroll region, not a pane of its own. It keeps its
+     natural height (flex:0 0 auto) so the pane scrolls rather than squash it. */
+  #shared-wrap{flex:0 0 auto;border-bottom:1px solid var(--border)}
+  #shared-wrap.hidden{display:none}
+  #shared-head{padding:8px 14px 4px;font-weight:600;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+  #shared-list{margin:0;padding:0 6px 6px}
+  /* the shared section: one group per owner, the tree inside it */
+  .shared-owner{padding:8px 14px 4px;font-weight:600;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+  .shared-tree{list-style:none;margin:0;padding:0 0 4px}
+  /* share dialog: the grant rows and the grant form */
+  #share-grants{max-height:34vh;overflow-y:auto;padding:6px}
+  .share-grant{display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:8px}
+  .share-grant:hover{background:var(--panel2)}
+  .share-grant .gid{flex:1;min-width:0;word-break:break-all;font-size:13px}
+  .share-grant .badge{background:var(--accent-soft);border:1px solid rgba(228,0,0,.25);color:var(--accent-ink)}
+  #share-add{display:flex;gap:8px;padding:10px 14px;border-top:1px solid var(--border)}
+  #share-grantee{
+    flex:1;min-width:0;padding:8px 12px;font:inherit;
+    background:var(--panel);color:var(--text);
+    border:1px solid var(--border-strong);border-radius:6px;
+  }
+  #share-grantee:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+  #share-perms,#share-type{padding:8px 6px;font:inherit;background:var(--panel);color:var(--text);border:1px solid var(--border-strong);border-radius:6px}
+  /* the share dialog carries a tier, an id and a permission: a little wider */
+  #share-box{width:min(490px,94vw)}
+  /* file preview modal */
+  #preview-modal{
+    position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.55);
+    display:flex;align-items:center;justify-content:center;padding:24px;
+  }
+  #preview-modal.hidden{display:none}
+  #preview-box{
+    width:min(1000px,94vw);height:min(780px,90vh);
+    background:var(--panel);border:1px solid var(--border);border-radius:8px;
+    display:flex;flex-direction:column;overflow:hidden;
+    box-shadow:var(--shadow-panel);
+  }
+  #preview-head{
+    display:flex;align-items:center;gap:10px;padding:10px 14px;
+    border-bottom:1px solid var(--border);font-weight:600;
+  }
+  #preview-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #preview-meta{font-size:12px;color:var(--muted);font-weight:400;white-space:nowrap}
+  #preview-body{flex:1;overflow:auto;background:var(--panel)}
+  #preview-body iframe{width:100%;height:100%;border:0;display:block;background:#fff}
+  /* an image preview letterboxes inside the box, never overflows it */
+  #preview-body img.pv-image{display:block;max-width:100%;max-height:100%;margin:0 auto;object-fit:contain}
+  .pv-scroll{padding:16px}
+  pre.pv-text{margin:0;padding:16px;white-space:pre-wrap;word-break:break-word;font-size:13px;line-height:1.55}
+  .pv-table{border-collapse:collapse;font-size:13px}
+  .pv-table th,.pv-table td{border:1px solid var(--border);padding:4px 10px;text-align:left;vertical-align:top}
+  .pv-table th{background:var(--panel2);position:sticky;top:0}
+  .pv-note{padding:8px 14px;font-size:12px;color:var(--muted)}
+  .pv-err{padding:16px;color:var(--err)}
+  /* pptx preview: the vendored PPTXjs viewer draws the slides itself, on the
+     dark backdrop; it injects its own scoped styles (see vendor/NOTICE.txt) */
+  .ppt-view{padding:14px;background:var(--code)}
+  /* xlsx preview: sheet tabs above a scrolling grid */
+  .xlsx-view{display:flex;flex-direction:column;height:100%}
+  .xlsx-tabs{display:flex;gap:4px;padding:10px 14px 0;flex-wrap:wrap;flex:0 0 auto}
+  .xlsx-tab{
+    background:var(--panel2);color:var(--muted);border:1px solid var(--border);
+    border-radius:8px 8px 0 0;padding:5px 14px;font-size:13px;max-width:220px;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  }
+  .xlsx-tab:hover{border-color:var(--accent)}
+  .xlsx-tab.active{color:var(--text);background:var(--code);border-bottom-color:var(--code)}
+  .xlsx-grid{flex:1;overflow:auto;background:var(--code)}
+  .xlsx-grid .pv-scroll{padding:10px 14px 14px}
+  .upload-chip{
+    align-self:center;font-size:12px;color:var(--muted);background:var(--panel);
+    border:1px dashed var(--border);border-radius:999px;padding:4px 12px;max-width:85%;
+  }
+  .upload-chip b{color:var(--text);font-weight:600}
+
+  /* chat column */
+  #chat-col{flex:1;display:flex;flex-direction:column;overflow:hidden}
+  #chat{flex:1;overflow-y:auto;padding:20px 0}
+  #messages{max-width:860px;margin:0 auto;padding:0 20px;display:flex;flex-direction:column;gap:14px}
+
+  .bubble{max-width:85%;padding:10px 14px;border-radius:10px;word-break:break-word}
+  .bubble.user{align-self:flex-end;background:var(--accent);color:#fff;border-bottom-right-radius:4px;white-space:pre-wrap}
+  .bubble.assistant{align-self:flex-start;background:var(--panel);border:1px solid var(--border);border-bottom-left-radius:4px}
+
+  .turn{align-self:stretch;display:flex;flex-direction:column;gap:8px}
+  .step{border:1px solid var(--border);border-radius:8px;background:var(--panel);overflow:hidden}
+  .step summary{
+    cursor:pointer;padding:8px 12px;display:flex;align-items:center;gap:8px;
+    list-style:none;user-select:none;
+  }
+  .step summary::-webkit-details-marker{display:none}
+  .step summary::before{content:"▸";color:var(--muted);transition:transform .15s}
+  .step[open] summary::before{transform:rotate(90deg)}
+  .step pre{padding:10px 12px;background:var(--code);border-top:1px solid var(--border);font-size:12.5px}
+  .tool-name{font-weight:600}
+  /* the compact shell card: a generic "Shell command" label on the summary
+     line, the exit badge beside it — one command reads as one row. The
+     command itself shows when the card is expanded, and rides the hover. */
+  .cmd-label{flex:1;min-width:0;font-weight:600}
+  .shell-status:empty{display:none}
+  .shell-meta{padding:6px 12px 0;font-size:12px;color:var(--muted)}
+  .muted{color:var(--muted)}
+  .badge.ok{background:rgba(40,167,69,.12);color:var(--ok);border:1px solid rgba(40,167,69,.35)}
+  .badge.err{background:rgba(220,53,69,.1);color:var(--err);border:1px solid rgba(220,53,69,.3)}
+  .badge{border-radius:6px;padding:1px 7px;font-size:12px}
+  .stream-label{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);padding:8px 12px 0}
+  .truncated{padding:6px 12px;color:var(--warn);font-size:12px}
+  .final{
+    align-self:stretch;background:var(--panel);
+    border:1px solid var(--border);border-left:3px solid var(--accent);
+    border-radius:8px;padding:14px 16px;word-break:break-word;box-shadow:var(--shadow-card);
+  }
+  .final .label{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--accent-ink);margin-bottom:6px;font-weight:700}
+
+  /* rendered markdown: assistant messages and the final answer */
+  .md{min-width:0}
+  .md>*:first-child{margin-top:0}
+  .md>*:last-child{margin-bottom:0}
+  .md p{margin:6px 0}
+  .md h1,.md h2,.md h3,.md h4,.md h5,.md h6{margin:12px 0 6px;line-height:1.3}
+  .md h1{font-size:1.35em}.md h2{font-size:1.2em}.md h3{font-size:1.1em}
+  .md h4,.md h5,.md h6{font-size:1em}
+  .md ul,.md ol{margin:6px 0;padding-left:24px}
+  .md li{margin:2px 0}
+  .md code{background:var(--code);border:1px solid var(--border);border-radius:4px;padding:1px 5px;font-size:.92em}
+  .md pre{background:var(--code);border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin:8px 0;white-space:pre;overflow-x:auto;word-break:normal}
+  .md pre code{background:none;border:none;padding:0;font-size:12.5px}
+  .md blockquote{border-left:3px solid var(--accent);margin:8px 0;padding:2px 12px;color:var(--muted)}
+  .md table{border-collapse:collapse;margin:8px 0;max-width:100%;display:block;overflow-x:auto}
+  .md th,.md td{border:1px solid var(--border);padding:4px 10px;text-align:left}
+  .md th{background:var(--panel)}
+  .md hr{border:none;border-top:1px solid var(--border);margin:12px 0}
+  .md a{color:var(--accent)}
+  .error{align-self:stretch;background:rgba(220,53,69,.08);border:1px solid var(--danger);color:var(--err);border-radius:8px;padding:10px 14px}
+  .metrics{align-self:stretch;font-size:12px;color:var(--muted);padding:0 4px;margin-top:-2px}
+
+  /* the welcome state: the page header of the chat */
+  #empty{max-width:860px;margin:56px auto 0;padding:0 20px;text-align:center;color:var(--muted)}
+  #empty .kicker{
+    margin:0;font-size:11px;font-weight:700;text-transform:uppercase;
+    letter-spacing:.14em;color:var(--accent-ink);
+  }
+  #empty h2{color:var(--text);font-size:24px;font-weight:700;letter-spacing:-.01em;margin:6px 0 8px}
+  .chips{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:20px}
+  .chip{
+    background:var(--panel);border:1px solid var(--border);border-radius:999px;
+    padding:7px 14px;color:var(--text);font-size:13px;transition:all .15s;
+  }
+  .chip:hover{border-color:var(--accent);color:var(--accent-ink)}
+
+  /* footer */
+  footer{
+    flex:0 0 auto;border-top:1px solid var(--border);background:var(--panel);padding:12px 20px;
+  }
+  .input-row{max-width:860px;margin:0 auto;display:flex;gap:10px;align-items:flex-end}
+  #input{
+    flex:1;resize:none;background:var(--panel);color:var(--text);
+    border:1px solid var(--border-strong);border-radius:6px;padding:10px 12px;
+    font:inherit;min-height:44px;max-height:160px;
+  }
+  #input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+  .hint{max-width:860px;margin:6px auto 0;font-size:12px;color:var(--muted)}
+
+  /* toast */
+  #toast{
+    position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:20;
+    background:var(--panel);border:1px solid var(--border);color:var(--text);
+    border-radius:8px;padding:8px 14px;max-width:80vw;display:none;font-weight:500;
+    box-shadow:var(--shadow-panel);
+  }
+  #toast.show{display:block}
+  #toast.err{border-color:var(--err);color:var(--err)}
+
+  /* The utility the whole page toggles with — it sits last in the sheet on
+     purpose: the hidden state must win the cascade wherever it is toggled
+     (a header button, a settings label, the navigation footer), whatever
+     display rule the element's own class or ID carries. */
+  .hidden{display:none !important}
+</style>
+</head>
+<body>
+  <div id="shell">
+    <aside id="nav" aria-label="Main navigation">
+      <div class="nav-brand">
+        <span class="nav-logo" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span>
+        <div class="nav-brand-text">
+          <p class="nav-title">Magma</p>
+          <p class="nav-sub">Agent workspace</p>
+        </div>
+      </div>
+      <nav class="nav-body">
+        <p class="nav-section">Workspace</p>
+        <div class="nav-items">
+          <button class="nav-item" id="btn-new" type="button" title="New chat">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+            <span>New chat</span>
+          </button>
+          <div class="nav-section-row">
+            <button class="nav-item active" id="btn-sessions" type="button" title="Collapse the conversation list" aria-expanded="true">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
+              <span>Sessions</span>
+              <svg class="nav-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>
+            </button>
+            <button class="nav-mini" id="btn-refresh-sessions" type="button" title="Refresh" aria-label="Refresh conversations">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 4v6h-6M1 20v-6h6M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+            </button>
+          </div>
+          <ul id="nav-sessions" class="nav-sessions"></ul>
+        </div>
+      </nav>
+    </aside>
+
+    <div id="main-col">
+      <header id="app-header">
+        <div class="spacer"></div>
+        <button class="btn icon" id="btn-settings" type="button" title="Settings" aria-label="Settings">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+        <button class="btn icon" id="btn-theme" type="button" title="Toggle theme" aria-label="Toggle theme"></button>
+      </header>
+
+  <div id="content">
+    <div id="chat-col">
+      <div id="chat">
+        <div id="empty">
+          <p class="kicker">Magma</p>
+          <h2>Ask the agent to do something with files</h2>
+          <div>It will think, run shell commands and Python scripts in its workspace, and report back.</div>
+          <div class="chips">
+            <button class="chip" data-prompt="List the sample files in the workspace and show the first rows of each.">List sample files</button>
+            <button class="chip" data-prompt="Read samples/customers.csv and summarise how many customers there are per country.">Summarise customers</button>
+            <button class="chip" data-prompt="Using samples/sales.csv, compute total revenue per customer and save the result to a CSV in the workspace.">Revenue per customer</button>
+          </div>
+        </div>
+        <div id="messages"></div>
+      </div>
+      <footer>
+        <div class="input-row">
+          <textarea id="input" rows="1" placeholder="Ask the agent…  (Enter to send, Shift+Enter for a new line)"></textarea>
+          <button class="btn icon" id="btn-upload" type="button" title="Upload files to the workspace">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+          </button>
+          <input type="file" id="file-input" multiple hidden>
+          <input type="file" id="dir-file-input" multiple hidden>
+          <button class="btn primary" id="btn-send" type="button">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4 20-7z"/></svg>
+            <span>Send</span>
+          </button>
+        </div>
+        <div class="hint">Streaming live: tool calls, results and the answer appear as the agent works.</div>
+      </footer>
+    </div>
+
+    <aside id="files">
+      <div class="panel-head">
+        <span>Workspace files</span>
+        <span class="head-btns">
+          <button class="btn icon" id="btn-new-folder" type="button" title="New folder">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"/><path d="M12 10v6"/><path d="M9 13h6"/></svg>
+          </button>
+          <button class="btn icon" id="btn-refresh-files" type="button" title="Refresh">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 4v6h-6M1 20v-6h6M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+          </button>
+        </span>
+      </div>
+      <div id="files-scroll">
+        <div id="shared-wrap" class="hidden">
+          <div id="shared-head">Shared with me</div>
+          <div id="shared-list"></div>
+        </div>
+        <ul id="file-list"></ul>
+      </div>
+      <div class="panel-foot">Drag files here to upload · drag a row onto a folder to move it · right-click a row for actions</div>
+      <div id="drop-overlay">Drop files here to upload<br>into this session's workspace</div>
+      <div class="side-resizer" title="Drag to resize"></div>
+    </aside>
+    </div><!-- /content -->
+    </div><!-- /main-col -->
+  </div><!-- /shell -->
+
+  <div id="preview-modal" class="hidden">
+    <div id="preview-box">
+      <div id="preview-head">
+        <span id="preview-title"></span>
+        <span id="preview-meta"></span>
+        <span class="spacer"></span>
+        <button class="btn icon" id="preview-close" type="button" title="Close">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div id="preview-body"></div>
+    </div>
+  </div>
+
+  <div id="move-modal" class="hidden">
+    <div id="move-box">
+      <div id="move-head"></div>
+      <div id="move-list"></div>
+      <div id="move-foot">
+        <button class="btn" id="move-cancel">Cancel</button>
+        <button class="btn" id="move-confirm">Move here</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="name-modal" class="hidden">
+    <div id="name-box">
+      <div id="name-head"></div>
+      <div id="name-body">
+        <input id="name-input" type="text" autocomplete="off" spellcheck="false">
+      </div>
+      <div id="name-foot">
+        <button class="btn" id="name-cancel">Cancel</button>
+        <button class="btn" id="name-confirm">Create</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="confirm-modal" class="hidden">
+    <div id="confirm-box">
+      <div id="confirm-head"></div>
+      <div id="confirm-msg"></div>
+      <div id="confirm-foot">
+        <button class="btn" id="confirm-cancel">Cancel</button>
+        <button class="btn danger" id="confirm-ok">Delete</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="ctx-menu" class="hidden"></div>
+
+  <div id="share-modal" class="hidden">
+    <div id="share-box">
+      <div id="share-head"></div>
+      <div id="share-grants"></div>
+      <div id="share-add">
+        <select id="share-type" title="Grant to">
+          <option value="user">User</option>
+          <option value="group">Group</option>
+          <option value="public">Public</option>
+        </select>
+        <input id="share-grantee" type="text" placeholder="Grantee user id" autocomplete="off" spellcheck="false">
+        <select id="share-perms" title="Permission">
+          <option value="read">read</option>
+          <option value="write">write</option>
+          <option value="delete">delete</option>
+        </select>
+        <button class="btn primary" id="share-add-btn">Add</button>
+      </div>
+      <div id="share-foot">
+        <button class="btn" id="share-close">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="settings-modal" class="hidden">
+    <div id="settings-box">
+      <div id="settings-head">
+        <span>Settings</span>
+        <span class="spacer"></span>
+        <button class="btn icon" id="settings-close" type="button" title="Close" aria-label="Close settings">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div id="settings-body">
+        <section class="settings-section">
+          <h3 class="settings-title">Account</h3>
+          <div id="settings-account"></div>
+        </section>
+        <section class="settings-section">
+          <h3 class="settings-title">Appearance</h3>
+          <div class="settings-theme" id="settings-theme" role="group" aria-label="Theme">
+            <button type="button" data-theme="light">Light</button>
+            <button type="button" data-theme="dark">Dark</button>
+            <button type="button" data-theme="system">System</button>
+          </div>
+          <p class="settings-note">System follows your operating system's preference.</p>
+        </section>
+        <section class="settings-section" id="settings-advanced">
+          <h3 class="settings-title">Advanced</h3>
+          <p class="settings-note">These identify you to the service.</p>
+          <label class="settings-field">API token
+            <input id="token-input" type="password" placeholder="Bearer token (optional)" autocomplete="off">
+          </label>
+          <label class="settings-field">Workspace owner (user id)
+            <input id="user-input" type="text" placeholder="default" autocomplete="off" spellcheck="false">
+          </label>
+        </section>
+      </div>
+      <div id="settings-foot">
+        <button class="btn primary" id="btn-save-settings">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast"></div>
+
+<script>
+"use strict";
+const API = "/api/v1";
+let currentSession = "";
+let streaming = false;
+
+const $ = (id) => document.getElementById(id);
+const chatEl = $("chat");
+const messagesEl = $("messages");
+const inputEl = $("input");
+const sendBtn = $("btn-send");
+const emptyEl = $("empty");
+
+function getToken(){ return localStorage.getItem("ca_token") || ""; }
+
+// Whether the service requires a bearer token, as it reports at /auth/config.
+const AUTH = { static_token: false };
+function getUser(){
+  return localStorage.getItem("ca_user") || "default";
+}
+
+// The last session this browser used, remembered next to the token and the
+// user so a reload continues the conversation instead of starting a new one.
+const SESSION_KEY = "ca_session";
+function rememberSession(id){
+  try {
+    if (id) localStorage.setItem(SESSION_KEY, id);
+    else localStorage.removeItem(SESSION_KEY);
+  } catch (e){}
+}
+
+function authHeaders(extra){
+  const h = Object.assign({"Content-Type":"application/json"}, extra || {});
+  const t = getToken();
+  if (t) h["Authorization"] = "Bearer " + t;
+  return h;
+}
+
+// --- auth --------------------------------------------------------------------
+// The service reports at /auth/config whether it requires a bearer token;
+// the page sends the token it carries on every call. A static token or an
+// open API — there is no sign-in to drive.
+
+async function initAuth(){
+  try {
+    const resp = await fetch(API + "/auth/config");
+    if (resp.ok){
+      const cfg = await resp.json();
+      AUTH.static_token = !!cfg.static_token;
+    }
+  } catch (e){
+    // A service without the endpoint runs the open mode.
+  }
+}
+
+
+// --- theme -------------------------------------------------------------------
+// The tenant look: light by default, dark under the .dark class on <html>,
+// following the system preference until the header toggle says otherwise —
+// the way sales-assistant-web carries its theme. The toggle flips light and
+// dark explicitly and remembers the choice.
+const THEME_KEY = "ca.theme";
+const THEME_ICON_SUN = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/></svg>';
+const THEME_ICON_MOON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+
+function applyTheme(){
+  const mode = localStorage.getItem(THEME_KEY) || "system";
+  // The system preference decides the default; where the platform has no
+  // matchMedia (test rigs), the page stays light until the toggle says
+  // otherwise.
+  const dark = mode === "dark" ||
+    (mode === "system" && typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.classList.toggle("dark", dark);
+  document.documentElement.style.colorScheme = dark ? "dark" : "light";
+  $("btn-theme").innerHTML = dark ? THEME_ICON_SUN : THEME_ICON_MOON;
+}
+
+$("btn-theme").addEventListener("click", () => {
+  localStorage.setItem(THEME_KEY, document.documentElement.classList.contains("dark") ? "light" : "dark");
+  applyTheme();
+});
+applyTheme();
+
+// --- settings dialog ----------------------------------------------------------
+// The gear opens a dialog instead of the old strip of fields: three sections,
+// each saying what it holds. Account shows who you are; Appearance picks the
+// theme the moment you choose it; and the advanced fields carry the token and
+// the user id.
+function renderSettingsAccount(){
+  const box = $("settings-account");
+  box.innerHTML =
+    '<div class="settings-note" style="margin:0">You are using this workspace as <b>' +
+    escapeHtml(getUser()) + "</b>.</div>";
+}
+
+function updateThemeButtons(){
+  const mode = localStorage.getItem(THEME_KEY) || "system";
+  document.querySelectorAll("#settings-theme button").forEach((b) => {
+    b.classList.toggle("active", b.dataset.theme === mode);
+  });
+}
+
+function openSettings(){
+  renderSettingsAccount();
+  updateThemeButtons();
+  $("token-input").value = getToken();
+  $("user-input").value = getUser();
+  $("settings-modal").classList.remove("hidden");
+  $("settings-close").focus();
+}
+
+function closeSettings(){
+  $("settings-modal").classList.add("hidden");
+}
+
+$("btn-settings").addEventListener("click", openSettings);
+$("settings-close").addEventListener("click", closeSettings);
+$("settings-modal").addEventListener("click", (e) => {
+  if (e.target === $("settings-modal")) closeSettings();
+});
+document.querySelectorAll("#settings-theme button").forEach((b) => {
+  b.addEventListener("click", () => {
+    localStorage.setItem(THEME_KEY, b.dataset.theme);
+    applyTheme();
+    updateThemeButtons();
+  });
+});
+
+function escapeHtml(s){
+  return String(s == null ? "" : s)
+    .replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")
+    .replace(/"/g,"&quot;").replace(/'/g,"&#39;");
+}
+
+// --- minimal markdown renderer ------------------------------------------------
+// Renders the Markdown subset model answers use: headings, bold / italic /
+// strikethrough, inline code, fenced code blocks, links (http/https/mailto
+// only), nested lists, blockquotes, tables and horizontal rules. Everything is
+// HTML-escaped before any Markdown syntax is applied, so model output can never
+// inject markup. Fenced blocks and inline code are pulled out first and
+// restored last, so their content is never parsed as Markdown. Placeholders
+// use NUL characters, which cannot occur in normal text.
+
+function mdInline(s){
+  return s
+    .replace(/\*\*\*([^*]+)\*\*\*/g, "<strong><em>$1</em></strong>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/__([^_]+)__/g, "<strong>$1</strong>")
+    .replace(/\*([^*\n]+)\*/g, "<em>$1</em>")
+    .replace(/(^|[^\w])_([^_\n]+)_(?=[^\w]|$)/g, "$1<em>$2</em>")
+    .replace(/~~([^~]+)~~/g, "<del>$1</del>")
+    .replace(/\[([^\]]*)\]\(\s*(https?:\/\/[^\s)]+|mailto:[^\s)>]+)\s*\)/g,
+      '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+}
+
+function mdCodeBlockHtml(b){
+  return "<pre><code" + (b.lang ? ' class="language-' + b.lang + '"' : "") + ">" +
+    escapeHtml(b.code) + "</code></pre>";
+}
+
+// Split a table row on pipes; escaped pipes (\|) are not supported.
+function mdSplitRow(line){
+  let s = line.trim();
+  if (s.charAt(0) === "|") s = s.slice(1);
+  if (s.charAt(s.length - 1) === "|") s = s.slice(0, -1);
+  return s.split("|").map((c) => c.trim());
+}
+
+function mdIsTableSep(line){
+  return line.indexOf("|") >= 0 && line.indexOf("-") >= 0 &&
+    /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(line);
+}
+
+function mdIsBlockStart(line){
+  return /^#{1,6}\s/.test(line) ||
+    /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/.test(line) ||
+    /^\s{0,3}&gt;/.test(line) ||
+    /^\u0000CB\d+\u0000\s*$/.test(line) ||
+    /^\s*([-*+]|\d+\.)\s+/.test(line);
+}
+
+// Build (possibly nested) lists from collected items via an indent stack.
+function mdListBuild(items, pos, indent){
+  if (pos >= items.length) return ["", pos];
+  const ordered = items[pos].ordered;
+  let html = ordered ? "<ol>" : "<ul>";
+  while (pos < items.length && items[pos].indent >= indent){
+    if (items[pos].indent > indent){ // defensive: deeper items before a shallower one
+      const sub = mdListBuild(items, pos, items[pos].indent);
+      html += sub[0]; pos = sub[1]; continue;
+    }
+    let inner = mdInline(items[pos].parts.join("<br>"));
+    pos++;
+    if (pos < items.length && items[pos].indent > indent){
+      const sub = mdListBuild(items, pos, items[pos].indent);
+      inner += sub[0]; pos = sub[1];
+    }
+    html += "<li>" + inner + "</li>";
+  }
+  html += ordered ? "</ol>" : "</ul>";
+  return [html, pos];
+}
+
+function mdBlocks(text, blocks){
+  const lines = text.split("\n");
+  const out = [];
+  let i = 0;
+  while (i < lines.length){
+    const line = lines[i];
+    if (!line.trim()){ i++; continue; }
+    let m;
+    // fenced code block placeholder standing alone on its line
+    if ((m = line.match(/^\u0000CB(\d+)\u0000\s*$/))){
+      out.push(mdCodeBlockHtml(blocks[+m[1]]));
+      i++; continue;
+    }
+    // heading
+    if ((m = line.match(/^(#{1,6})\s+(.*)$/))){
+      const n = m[1].length;
+      out.push("<h" + n + ">" + mdInline(m[2]) + "</h" + n + ">");
+      i++; continue;
+    }
+    // horizontal rule
+    if (/^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/.test(line)){
+      out.push("<hr>"); i++; continue;
+    }
+    // blockquote; content is parsed as blocks again. The ">" marker is
+    // already HTML-escaped to "&gt;" at this point.
+    if (/^\s{0,3}&gt;/.test(line)){
+      const buf = [];
+      while (i < lines.length && /^\s{0,3}&gt;/.test(lines[i])){
+        buf.push(lines[i].replace(/^\s{0,3}&gt;\s?/, ""));
+        i++;
+      }
+      out.push("<blockquote>" + mdBlocks(buf.join("\n"), blocks) + "</blockquote>");
+      continue;
+    }
+    // table: header row followed by a separator row
+    if (line.indexOf("|") >= 0 && i + 1 < lines.length && mdIsTableSep(lines[i + 1])){
+      const head = mdSplitRow(line);
+      const aligns = mdSplitRow(lines[i + 1]).map((c) =>
+        /^:-+:$/.test(c) ? "center" : /-+:$/.test(c) ? "right" : /^:-+/.test(c) ? "left" : "");
+      const attr = (k) => aligns[k] ? ' style="text-align:' + aligns[k] + '"' : "";
+      i += 2;
+      let html = "<table><thead><tr>";
+      head.forEach((c, k) => { html += "<th" + attr(k) + ">" + mdInline(c) + "</th>"; });
+      html += "</tr></thead><tbody>";
+      while (i < lines.length && lines[i].trim() && lines[i].indexOf("|") >= 0 && !mdIsBlockStart(lines[i])){
+        const cells = mdSplitRow(lines[i]);
+        html += "<tr>";
+        for (let k = 0; k < head.length; k++) html += "<td" + attr(k) + ">" + mdInline(cells[k] || "") + "</td>";
+        html += "</tr>";
+        i++;
+      }
+      out.push(html + "</tbody></table>");
+      continue;
+    }
+    // list; deeper-indented lines nest into the item above
+    if (/^\s*([-*+]|\d+\.)\s+/.test(line)){
+      const items = [];
+      while (i < lines.length){
+        const l = lines[i];
+        if (!l.trim()){
+          let j = i;
+          while (j < lines.length && !lines[j].trim()) j++;
+          if (j < lines.length && /^\s*([-*+]|\d+\.)\s+/.test(lines[j])){ i = j; continue; }
+          break;
+        }
+        const im = l.match(/^(\s*)([-*+]|\d+\.)\s+(.*)$/);
+        if (im){
+          items.push({ indent: im[1].replace(/\t/g, "  ").length, ordered: /\d/.test(im[2]), parts: [im[3]] });
+          i++;
+        } else if (items.length && /^\s{2,}\S/.test(l)){
+          items[items.length - 1].parts.push(l.trim()); // continuation line
+          i++;
+        } else break;
+      }
+      out.push(mdListBuild(items, 0, items.length ? items[0].indent : 0)[0]);
+      continue;
+    }
+    // paragraph: consecutive plain lines
+    const buf = [line];
+    i++;
+    while (i < lines.length && lines[i].trim() && !mdIsBlockStart(lines[i])){ buf.push(lines[i]); i++; }
+    out.push("<p>" + buf.map((l) => mdInline(l)).join("<br>") + "</p>");
+  }
+  return out.join("\n");
+}
+
+function mdRender(src){
+  if (src == null) return "";
+  let text = String(src);
+  // 1) fenced code blocks out, behind placeholders; restored after parsing
+  const blocks = [];
+  text = text.replace(/```([\s\S]*?)```/g, (m, inner) => {
+    let lang = "", code = inner;
+    const nl = inner.indexOf("\n");
+    if (nl >= 0){
+      const first = inner.slice(0, nl).trim();
+      if (/^[\w+-]+$/.test(first)){ lang = first; code = inner.slice(nl + 1); }
+    }
+    blocks.push({ lang: lang, code: code.replace(/^\n/, "").replace(/\n$/, "") });
+    return "\u0000CB" + (blocks.length - 1) + "\u0000";
+  });
+  // 2) escape everything, then pull inline code spans out behind placeholders
+  text = escapeHtml(text);
+  const spans = [];
+  text = text.replace(/`([^`\n]+)`/g, (m, code) => {
+    spans.push(code);
+    return "\u0000CS" + (spans.length - 1) + "\u0000";
+  });
+  // 3) parse blocks, then restore the placeholders
+  let html = mdBlocks(text, blocks);
+  html = html.replace(/\u0000CS(\d+)\u0000/g, (m, n) => "<code>" + spans[+n] + "</code>");
+  html = html.replace(/\u0000CB(\d+)\u0000/g, (m, n) => mdCodeBlockHtml(blocks[+n]));
+  return html;
+}
+
+function el(tag, cls, html){
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (html != null) e.innerHTML = html;
+  return e;
+}
+
+function pretty(obj){
+  if (obj == null) return "";
+  if (typeof obj === "string"){
+    try { obj = JSON.parse(obj); } catch (e) { return obj; }
+  }
+  try { return JSON.stringify(obj, null, 2); } catch (e) { return String(obj); }
+}
+
+function parseResponse(resp){
+  if (resp == null) return {};
+  if (typeof resp === "string"){
+    try { return JSON.parse(resp); } catch (e) { return { raw: resp }; }
+  }
+  return resp;
+}
+
+// --- element builders -------------------------------------------------------
+function bubbleEl(role, text){
+  return el("div", "bubble " + (role === "user" ? "user" : "assistant"), escapeHtml(text));
+}
+
+function toolCallEl(name, args){
+  const d = el("details", "step");
+  d.innerHTML =
+    '<summary><span class="tool-name">🔧 ' + escapeHtml(name || "tool") + '</span>' +
+    '<span class="muted">called</span></summary>' +
+    "<pre>" + escapeHtml(pretty(args)) + "</pre>";
+  return d;
+}
+
+function toolResultEl(name, response){
+  const r = parseResponse(response);
+  const code = r.exit_code;
+  let badge;
+  if (code === 0) badge = '<span class="badge ok">exit 0</span>';
+  else if (code == null) badge = "";
+  else badge = '<span class="badge err">exit ' + escapeHtml(String(code)) + "</span>";
+  let body = "";
+  if (r.stdout) body += '<div class="stream-label">stdout</div><pre>' + escapeHtml(r.stdout) + "</pre>";
+  if (r.stderr) body += '<div class="stream-label">stderr</div><pre>' + escapeHtml(r.stderr) + "</pre>";
+  if (!r.stdout && !r.stderr && r.raw) body += "<pre>" + escapeHtml(r.raw) + "</pre>";
+  if (r.truncated) body += '<div class="truncated">⚠ output truncated</div>';
+  const d = el("details", "step");
+  d.innerHTML =
+    '<summary><span class="tool-name">📦 ' + escapeHtml(name || "result") + "</span> " + badge + "</summary>" +
+    (body || '<pre class="muted">(no output)</pre>');
+  return d;
+}
+
+// --- the compact shell card -----------------------------------------------------
+// run_shell renders as one compact card per command. The summary line carries
+// a generic "Shell command" label with the exit badge beside it — one command
+// reads as one row — while the command itself shows with its output below when
+// the card is expanded, and the hover (title) carries the full command too.
+// The call and the result arrive as two events; the result merges into the
+// call card it belongs to, so one command reads as one row.
+let lastShellCallEl = null;
+
+// shellCallArgs parses the arguments of a run_shell call into an object, or
+// null when the call is not a shell command the compact card can show. The
+// arguments arrive as an object on the stream and as JSON on the transcript.
+function shellCallArgs(name, args){
+  if (name !== "run_shell") return null;
+  let a = args;
+  if (typeof a === "string"){ try { a = JSON.parse(a); } catch (e){ return null; } }
+  if (!a || typeof a !== "object" || a.command == null) return null;
+  return a;
+}
+
+function shellCallEl(args){
+  const d = el("details", "step shell-step");
+  const cmd = String(args.command);
+  d.title = cmd;
+  let body = "<pre>" + escapeHtml(cmd) + "</pre>";
+  if (args.timeout_s) body += '<div class="shell-meta">timeout ' + escapeHtml(String(args.timeout_s)) + "s</div>";
+  d.innerHTML =
+    '<summary><span class="cmd-label">Shell command</span>' +
+    '<span class="shell-status"></span></summary>' + body;
+  lastShellCallEl = d;
+  return d;
+}
+
+// mergeShellResult folds a run_shell result into the call card it belongs
+// to — the most recent one that has not taken a result yet and is still on
+// the page. It reports whether a card took the result; the caller appends a
+// separate card when none did.
+function mergeShellResult(name, response){
+  const d = lastShellCallEl;
+  if (name !== "run_shell" || !d || d.dataset.merged || !document.contains(d)) return false;
+  const r = parseResponse(response);
+  const code = r.exit_code;
+  const status = d.querySelector(".shell-status");
+  if (status){
+    if (code === 0) status.innerHTML = '<span class="badge ok">exit 0</span>';
+    else if (code != null) status.innerHTML = '<span class="badge err">exit ' + escapeHtml(String(code)) + "</span>";
+  }
+  let body = "";
+  if (r.stdout) body += '<div class="stream-label">stdout</div><pre>' + escapeHtml(r.stdout) + "</pre>";
+  if (r.stderr) body += '<div class="stream-label">stderr</div><pre>' + escapeHtml(r.stderr) + "</pre>";
+  if (!r.stdout && !r.stderr && r.raw) body += "<pre>" + escapeHtml(r.raw) + "</pre>";
+  if (r.truncated) body += '<div class="truncated">⚠ output truncated</div>';
+  d.insertAdjacentHTML("beforeend", body || '<pre class="muted">(no output)</pre>');
+  d.dataset.merged = "1";
+  return true;
+}
+
+function textEl(text){
+  return el("div", "bubble assistant md", mdRender(text));
+}
+
+function finalEl(text){
+  const d = el("div", "final");
+  d.innerHTML = '<div class="label">Answer</div><div class="md">' + mdRender(text || "") + "</div>";
+  return d;
+}
+
+function errorEl(msg){
+  return el("div", "error", "⚠ " + escapeHtml(msg || "unknown error"));
+}
+
+function metricsEl(m){
+  const parts = [];
+  if (m.duration_ms != null) parts.push((m.duration_ms / 1000).toFixed(1) + " s");
+  if (m.model_calls) parts.push(m.model_calls + " model call" + (m.model_calls === 1 ? "" : "s"));
+  if (m.tool_calls) parts.push(m.tool_calls + " tool call" + (m.tool_calls === 1 ? "" : "s"));
+  const tin = m.prompt_tokens || 0, tout = m.completion_tokens || 0, ttot = m.total_tokens || (tin + tout);
+  if (tin || tout){
+    parts.push("tokens " + tin.toLocaleString() + " in / " + tout.toLocaleString() + " out" +
+      (ttot ? " (" + ttot.toLocaleString() + " total)" : ""));
+  }
+  const d = el("div", "metrics");
+  d.innerHTML = "⏱ " + parts.map(escapeHtml).join(" · ");
+  return d;
+}
+
+// --- chat rendering ---------------------------------------------------------
+function hideEmpty(){ emptyEl.style.display = "none"; }
+function showEmpty(){ emptyEl.style.display = ""; }
+function scrollBottom(){ chatEl.scrollTop = chatEl.scrollHeight; }
+
+// adoptSession makes a session the current one: the active mark in the
+// session list, and the browser's memory of it. The workspace belongs to the
+// user, not to the session, so adopting never touches the Files panel —
+// refreshFilesIfOpen keeps an open panel current as the agent works.
+function adoptSession(id){
+  currentSession = id;
+  rememberSession(id);
+  markActiveSession();
+}
+
+function updateSendButton(){
+  sendBtn.disabled = streaming;
+  sendBtn.textContent = streaming ? "Working…" : "Send";
+}
+
+function newChat(){
+  currentSession = "";
+  rememberSession("");
+  messagesEl.innerHTML = "";
+  showEmpty();
+  markActiveSession();
+  refreshFilesIfOpen();
+}
+
+// --- SSE parsing ------------------------------------------------------------
+function parseSSE(raw){
+  let name = "message";
+  const dataLines = [];
+  for (const line of raw.split("\n")){
+    if (line.startsWith("event:")) name = line.slice(6).trim();
+    else if (line.startsWith("data:")) dataLines.push(line.slice(5).replace(/^ /, ""));
+  }
+  const dataStr = dataLines.join("\n");
+  let data = {};
+  if (dataStr){
+    try { data = JSON.parse(dataStr); } catch (e) { data = { raw: dataStr }; }
+  }
+  return { name, data };
+}
+
+function handleStreamEvent(name, data, turn){
+  switch (name){
+    case "session":
+      if (data.session_id) adoptSession(data.session_id);
+      break;
+    case "tool_call": {
+      const a = shellCallArgs(data.name, data.args);
+      turn.appendChild(a ? shellCallEl(a) : toolCallEl(data.name, data.args));
+      break;
+    }
+    case "tool_result":
+      // A shell result merges into its call card; anything else gets its own.
+      if (!mergeShellResult(data.name, data.response)) turn.appendChild(toolResultEl(data.name, data.response));
+      break;
+    case "message":
+      if (data.text) turn.appendChild(textEl(data.text));
+      break;
+    case "final":
+      if (data.session_id) adoptSession(data.session_id);
+      turn.appendChild(finalEl(data.text));
+      break;
+    case "error":
+      turn.appendChild(errorEl(data.message));
+      break;
+    case "metrics":
+      turn.appendChild(metricsEl(data));
+      break;
+    case "done":
+      if (data.session_id) adoptSession(data.session_id);
+      break;
+  }
+  scrollBottom();
+}
+
+// --- send a turn ------------------------------------------------------------
+async function sendTurn(message){
+  if (streaming) return;
+  streaming = true;
+  updateSendButton();
+  hideEmpty();
+
+  messagesEl.appendChild(bubbleEl("user", message));
+  const turn = el("div", "turn");
+  messagesEl.appendChild(turn);
+  scrollBottom();
+
+  try {
+    const resp = await fetch(API + "/chat/stream", {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({ message: message, session_id: currentSession, user_id: getUser() })
+    });
+
+    if (!resp.ok){
+      let detail = "HTTP " + resp.status;
+      try { const j = await resp.json(); if (j.error) detail = j.error; } catch (e) {}
+      if (resp.status === 401) detail = "Unauthorized — set the bearer token in Settings.";
+      turn.appendChild(errorEl(detail));
+      return;
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    for (;;){
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      buf += decoder.decode(chunk.value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf("\n\n")) >= 0){
+        const raw = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        if (raw.trim()) {
+          const evt = parseSSE(raw);
+          handleStreamEvent(evt.name, evt.data, turn);
+        }
+      }
+    }
+  } catch (e){
+    turn.appendChild(errorEl("Stream error: " + e.message));
+  } finally {
+    streaming = false;
+    updateSendButton();
+    scrollBottom();
+    inputEl.focus();
+    refreshFilesIfOpen();
+  }
+}
+
+function send(){
+  const msg = inputEl.value.trim();
+  if (!msg || streaming) return;
+  inputEl.value = "";
+  inputEl.style.height = "auto";
+  sendTurn(msg);
+}
+
+// --- sessions ---------------------------------------------------------------
+function markActiveSession(){
+  document.querySelectorAll(".session-item").forEach((li) => {
+    li.classList.toggle("active", li.dataset.id === currentSession);
+  });
+}
+
+// The conversations are sub-items of the Sessions entry in the navigation
+// bar: the listing renders under it, the current one wears the active mark.
+async function loadSessions(){
+  const list = $("nav-sessions");
+  list.innerHTML = '<li class="nav-hint">Loading…</li>';
+  try {
+    const resp = await fetch(API + "/sessions?user_id=" + encodeURIComponent(getUser()), { headers: authHeaders() });
+    if (!resp.ok){
+      list.innerHTML = '<li class="nav-hint">HTTP ' + resp.status + "</li>";
+      return;
+    }
+    const data = await resp.json();
+    const sessions = data.sessions || [];
+    list.innerHTML = "";
+    if (!sessions.length){
+      list.innerHTML = '<li class="nav-hint">No conversations yet.</li>';
+      return;
+    }
+    for (const s of sessions){
+      const li = el("li", "session-item");
+      li.dataset.id = s.id;
+      const when = s.updated_at ? new Date(s.updated_at).toLocaleString() : "";
+      li.innerHTML =
+        '<div class="s-title">' + escapeHtml(s.title || s.id) + "</div>" +
+        '<div class="s-meta">' + (s.messages || 0) + " entries · " + escapeHtml(when) + "</div>";
+      li.addEventListener("click", () => loadTranscript(s.id));
+      // The row's actions live in its right-click menu, like the file rows.
+      li.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        showContextMenu(e.clientX, e.clientY, [
+          { label: "🗑 Delete", action: () => deleteSession(s.id, s.title || s.id), danger: true },
+        ]);
+      });
+      list.appendChild(li);
+    }
+    markActiveSession();
+  } catch (e){
+    list.innerHTML = '<li class="nav-hint">Error: ' + escapeHtml(e.message) + "</li>";
+  }
+}
+
+async function loadTranscript(sessionId){
+  adoptSession(sessionId);
+  messagesEl.innerHTML = "";
+  hideEmpty();
+  try {
+    const resp = await fetch(API + "/chat/" + encodeURIComponent(sessionId) + "?user_id=" + encodeURIComponent(getUser()), { headers: authHeaders() });
+    if (!resp.ok){
+      messagesEl.appendChild(errorEl("HTTP " + resp.status + " loading transcript"));
+      return;
+    }
+    const data = await resp.json();
+    const msgs = data.messages || [];
+    if (!msgs.length) showEmpty();
+    for (const m of msgs){
+      if (m.kind === "tool_call"){
+        const a = shellCallArgs(m.tool, m.arguments);
+        messagesEl.appendChild(a ? shellCallEl(a) : toolCallEl(m.tool, m.arguments));
+      }
+      else if (m.kind === "tool_result"){
+        // A shell result merges into its call card; anything else gets its own.
+        if (!mergeShellResult(m.tool, m.response)) messagesEl.appendChild(toolResultEl(m.tool, m.response));
+      }
+      else if (m.role === "user") messagesEl.appendChild(bubbleEl("user", m.text));
+      else if (m.text) messagesEl.appendChild(textEl(m.text));
+    }
+    scrollBottom();
+  } catch (e){
+    messagesEl.appendChild(errorEl("Error loading transcript: " + escapeHtml(e.message)));
+  }
+}
+
+// deleteSession removes a conversation through DELETE /chat/:session, asking
+// first like every destructive action here. The sub-list refreshes; deleting
+// the current conversation clears the page back to a new chat — the badge,
+// the transcript and the browser's memory of the session all go with it.
+function deleteSession(sessionId, title){
+  askConfirm({
+    title: "Delete conversation",
+    message: "Delete conversation “" + title + "”? This cannot be undone.",
+    confirmLabel: "Delete",
+  })
+    .then((yes) => {
+      if (!yes) return;
+      return fetch(API + "/chat/" + encodeURIComponent(sessionId) + userQuery(), {
+        method: "DELETE",
+        headers: authHeaders(),
+      })
+        .then(async (resp) => {
+          if (resp.ok){
+            if (currentSession === sessionId) newChat();
+            loadSessions();
+            return;
+          }
+          let detail = "HTTP " + resp.status;
+          try {
+            const j = await resp.json();
+            if (j && j.error) detail = j.error;
+          } catch (e){}
+          throw new Error(detail);
+        });
+    })
+    .catch((e) => toast("Could not delete the conversation: " + e.message, true));
+}
+
+// resumeLastSession picks up where this browser left off: if it remembers a
+// session, its transcript loads like picking it in the session list would. A
+// session the server no longer knows simply renders an empty conversation —
+// the next message continues under the remembered id either way.
+function resumeLastSession(){
+  let saved = "";
+  try { saved = localStorage.getItem(SESSION_KEY) || ""; } catch (e){}
+  if (saved) loadTranscript(saved);
+}
+
+// --- workspace files ---------------------------------------------------------
+// The workspace belongs to the user, so every file call is keyed by the user
+// id — no chat has to be running for uploads, listings or previews to work.
+
+let toastTimer = null;
+function toast(msg, isErr){
+  const t = $("toast");
+  t.textContent = msg;
+  t.className = (isErr ? "err " : "") + "show";
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.className = ""; }, 4000);
+}
+
+function fmtBytes(n){
+  if (n == null) return "";
+  if (n < 1024) return n + " B";
+  const units = ["KB", "MB", "GB", "TB"];
+  let v = n, u = -1;
+  do { v /= 1024; u++; } while (v >= 1024 && u < units.length - 1);
+  return (v >= 10 ? Math.round(v) : v.toFixed(1)) + " " + units[u];
+}
+
+// uploadFiles stores the picked files in the workspace — or, when a target
+// directory is named, in it: the folder's Upload… item rides the directory
+// along as ?path=, and the server stores the parts below it.
+async function uploadFiles(fileList, dirPath){
+  if (!fileList || !fileList.length) return;
+  const fd = new FormData();
+  for (const f of fileList) fd.append("file", f);
+  $("btn-upload").disabled = true;
+  try {
+    // No Content-Type header: the browser sets the multipart boundary.
+    const h = {};
+    const t = getToken();
+    if (t) h["Authorization"] = "Bearer " + t;
+    const q = userQuery(dirPath ? "&path=" + encodeURIComponent(dirPath) : "");
+    const resp = await fetch(API + "/files" + q, {
+      method: "POST", headers: h, body: fd
+    });
+    if (!resp.ok){
+      let detail = "HTTP " + resp.status;
+      try { const j = await resp.json(); if (j.error) detail = j.error; } catch (e) {}
+      if (resp.status === 401) detail = "Unauthorized — set the bearer token in Settings.";
+      toast("Upload failed: " + detail, true);
+      return;
+    }
+    const data = await resp.json();
+    const up = data.uploaded || [];
+    toast("Uploaded " + up.length + " file(s): " + up.map((f) => f.path).join(", "));
+    if (up.length){
+      // Leave a persistent marker in the conversation, not just the toast.
+      hideEmpty();
+      const chip = el("div", "upload-chip");
+      chip.innerHTML = "Uploaded to your workspace: <b>" +
+        up.map((f) => escapeHtml(f.path)).join("</b>, <b>") + "</b>";
+      messagesEl.appendChild(chip);
+      scrollBottom();
+    }
+    refreshFilesIfOpen();
+  } catch (e){
+    toast("Upload error: " + e.message, true);
+  } finally {
+    $("btn-upload").disabled = false;
+    $("file-input").value = "";
+  }
+}
+
+// --- files panel: directory tree ------------------------------------------------
+// The API lists the workspace recursively — files and directory paths — and
+// the panel groups them into a tree. The dirs listing is what makes an empty
+// folder visible; collapse state survives reloads, so a refresh after a chat
+// turn does not unfold what the user folded away. Folder rows carry the
+// rename/delete actions, file rows the rename/move ones. Names come from the
+// workspace and go through textContent, never innerHTML.
+const collapsedDirs = new Set();
+// The last listing, kept so the move dialog can offer the folders without
+// fetching again.
+let lastDirs = [];
+// Whether the service runs with the file metadata store: the listing reports
+// it, and it decides whether sharing shows up — without it the workspaces
+// are owner-only, as before.
+let filesMetaOn = false;
+
+function fileTree(files, dirs){
+  const root = { dirs: new Map(), files: [] };
+  const descend = (segs) => {
+    let node = root;
+    for (const s of segs){
+      if (!node.dirs.has(s)) node.dirs.set(s, { dirs: new Map(), files: [] });
+      node = node.dirs.get(s);
+    }
+    return node;
+  };
+  for (const d of dirs || []){
+    const segs = String(d).split("/").filter((s) => s && s !== "." && s !== "..");
+    if (segs.length) descend(segs);
+  }
+  for (const f of files){
+    descend(f.path.split("/").slice(0, -1)).files.push(f);
+  }
+  return root;
+}
+
+function renderFileTree(files, dirs){
+  const list = $("file-list");
+  list.innerHTML = "";
+  const fill = (node, ul, prefix) => {
+    for (const dn of [...node.dirs.keys()].sort()){
+      const sub = node.dirs.get(dn);
+      const dirPath = prefix ? prefix + "/" + dn : dn;
+      const collapsed = collapsedDirs.has(dirPath);
+      const li = el("li");
+      li.dataset.dir = dirPath;
+      const row = el("div", "file-item dir-row");
+      const arrow = el("span", "f-arrow");
+      arrow.textContent = collapsed ? "▸" : "▾";
+      const info = el("div", "f-info");
+      const name = el("div", "f-name");
+      name.textContent = "📁 " + dn;
+      const meta = el("div", "f-meta");
+      const n = sub.files.length + sub.dirs.size;
+      meta.textContent = n + (n === 1 ? " item" : " items");
+      info.appendChild(name);
+      info.appendChild(meta);
+      row.appendChild(arrow);
+      row.appendChild(info);
+      // Folder actions live in the right-click menu.
+      row.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const acts = [
+          { label: "⬆ Upload…", action: () => pickUploadInto(dirPath) },
+          { label: "✏️ Rename…", action: () => renameFolder(dirPath) },
+        ];
+        if (filesMetaOn) acts.push({ label: "🔗 Share…", action: () => openShareDialog(dirPath) });
+        acts.push({ label: "🗑 Delete", action: () => deleteFolder(dirPath, files), danger: true });
+        showContextMenu(e.clientX, e.clientY, acts);
+      });
+      // Dragging the folder row moves the folder onto another folder.
+      row.draggable = true;
+      row.addEventListener("dragstart", (e) => startRowDrag(e, "dir", dirPath, row));
+      row.addEventListener("dragend", endRowDrag);
+      row.title = (collapsed ? "Expand " : "Collapse ") + dn;
+      row.addEventListener("click", () => {
+        if (collapsedDirs.has(dirPath)) collapsedDirs.delete(dirPath);
+        else collapsedDirs.add(dirPath);
+        renderFileTree(files, dirs);
+      });
+      li.appendChild(row);
+      ul.appendChild(li);
+      if (!collapsed){
+        const subUl = document.createElement("ul");
+        li.appendChild(subUl);
+        fill(sub, subUl, dirPath);
+      }
+    }
+    for (const f of [...node.files].sort((a, b) => (a.path < b.path ? -1 : 1))){
+      const li = el("li", "file-item");
+      li.dataset.path = f.path;
+      const when = f.modified ? new Date(f.modified).toLocaleString() : "";
+      const info = el("div", "f-info");
+      const name = el("div", "f-name");
+      // The tree shows the structure, so the row carries the file's own name
+      // and the full path lives in the tooltip.
+      name.textContent = "📄 " + f.path.slice(f.path.lastIndexOf("/") + 1);
+      const previewable = !!previewKind(f.path);
+      const html = previewKind(f.path) === "html";
+      name.title = f.path + (html ? " — click to open" : previewable ? " — click to preview" : "");
+      const meta = el("div", "f-meta");
+      meta.textContent = fmtBytes(f.size) + (when ? " · " + when : "");
+      info.appendChild(name);
+      info.appendChild(meta);
+      if (previewable){
+        name.classList.add("f-previewable");
+        // HTML opens in a dedicated tab — its in-page preview stays in the
+        // context menu. Every other kind previews in the modal.
+        name.addEventListener("click", () => {
+          if (html) openInTab(f.path);
+          else previewFile(f.path, f.size);
+        });
+      }
+      li.appendChild(info);
+      // File actions live in the right-click menu.
+      li.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        const items = [];
+        if (openableKind(f.path)) items.push({ label: "↗ Open", action: () => openInTab(f.path) });
+        if (previewable) items.push({ label: "👁 Preview", action: () => previewFile(f.path, f.size) });
+        items.push(
+          { label: "✏️ Rename…", action: () => renameFile(f.path) },
+          { label: "📂 Move to…", action: () => openMoveDialog(f.path) },
+        );
+        if (filesMetaOn) items.push({ label: "🔗 Share…", action: () => openShareDialog(f.path) });
+        items.push(
+          { label: "⬇ Download", action: () => downloadFile(f.path) },
+          { label: "🗑 Delete", action: () => deleteFile(f.path), danger: true },
+        );
+        showContextMenu(e.clientX, e.clientY, items);
+      });
+      // Dragging the file row moves it onto a folder — or onto the list
+      // background, which is the workspace root.
+      li.draggable = true;
+      li.addEventListener("dragstart", (e) => startRowDrag(e, "file", f.path, li));
+      li.addEventListener("dragend", endRowDrag);
+      ul.appendChild(li);
+    }
+  };
+  fill(fileTree(files, dirs), list, "");
+}
+
+// --- files panel: folder actions ------------------------------------------------
+// Create, rename and delete directories through /folders. Every mutation ends
+// with a fresh listing, so the tree always reflects the server state. Names
+// are asked for in the page's own name dialog, and a destructive delete in
+// its confirm dialog — no native dialogs anywhere.
+
+async function folderApi(method, query, body){
+  const resp = await fetch(API + "/folders" + query, {
+    method: method,
+    headers: authHeaders(),
+    body: body == null ? undefined : JSON.stringify(body),
+  });
+  let detail = "HTTP " + resp.status;
+  try {
+    const j = await resp.json();
+    if (j && j.error) detail = j.error;
+  } catch (e){}
+  if (!resp.ok) throw new Error(detail);
+}
+
+// userQuery keys every file and folder call by the user — the workspace is
+// the user's, shared by all of their conversations.
+function userQuery(extra){
+  return "?user_id=" + encodeURIComponent(getUser()) + (extra || "");
+}
+
+// ownerQuery keys a call that reaches into another user's workspace: the
+// acting user stays the query's user, ?owner= names the tree to act on, and
+// the server checks the grant. The "Shared with me" rows and their actions
+// use it.
+function ownerQuery(owner, extra){
+  let q = "?user_id=" + encodeURIComponent(getUser());
+  if (owner) q += "&owner=" + encodeURIComponent(owner);
+  return q + (extra || "");
+}
+
+function newFolder(){
+  openNameDialog({
+    title: "New folder — a name, or a path like reports/q1",
+    value: "new-folder",
+    confirmLabel: "Create",
+    onSubmit: (path) => {
+      folderApi("POST", userQuery(), { path: path })
+        .then(loadFiles)
+        .catch((e) => toast("Could not create the folder: " + e.message, true));
+    },
+  });
+}
+
+function renameFolder(dirPath){
+  const slash = dirPath.lastIndexOf("/");
+  const parent = slash >= 0 ? dirPath.slice(0, slash) : "";
+  const current = slash >= 0 ? dirPath.slice(slash + 1) : dirPath;
+  openNameDialog({
+    title: "New name for “" + current + "”",
+    value: current,
+    confirmLabel: "Rename",
+    onSubmit: (next) => {
+      if (next === current) return;
+      const to = parent ? parent + "/" + next : next;
+      folderApi("PUT", userQuery(), { from: dirPath, to: to })
+        .then(loadFiles)
+        .catch((e) => toast("Could not rename the folder: " + e.message, true));
+    },
+  });
+}
+
+function deleteFolder(dirPath, files){
+  const under = files.filter((f) => f.path.indexOf(dirPath + "/") === 0).length;
+  const msg = under > 0
+    ? "Delete folder “" + dirPath + "” with its " + under + " file(s)? This cannot be undone."
+    : "Delete folder “" + dirPath + "”?";
+  askConfirm({ title: "Delete folder", message: msg, confirmLabel: "Delete" })
+    .then((yes) => {
+      if (!yes) return;
+      // A non-empty folder needs the recursive flag; the server refuses otherwise.
+      const q = userQuery("&path=" + encodeURIComponent(dirPath) + (under > 0 ? "&recursive=true" : ""));
+      return folderApi("DELETE", q).then(loadFiles);
+    })
+    .catch((e) => toast("Could not delete the folder: " + e.message, true));
+}
+
+// --- files panel: file actions ------------------------------------------------
+// Rename and move a file through PUT /files/move — the same call for both;
+// renaming is the special case where the target keeps the file's folder. The
+// server refuses a target that exists or whose parent does not, and the toast
+// carries that reason. Deleting goes through DELETE /files and asks first.
+// Like the folder actions, every mutation ends with a fresh listing.
+
+async function fileMoveApi(from, to){
+  const resp = await fetch(API + "/files/move" + userQuery(), {
+    method: "PUT",
+    headers: authHeaders(),
+    body: JSON.stringify({ from: from, to: to }),
+  });
+  let detail = "HTTP " + resp.status;
+  try {
+    const j = await resp.json();
+    if (j && j.error) detail = j.error;
+  } catch (e){}
+  if (!resp.ok) throw new Error(detail);
+}
+
+function renameFile(filePath){
+  const slash = filePath.lastIndexOf("/");
+  const parent = slash >= 0 ? filePath.slice(0, slash) : "";
+  const current = slash >= 0 ? filePath.slice(slash + 1) : filePath;
+  openNameDialog({
+    title: "New name for “" + current + "”",
+    value: current,
+    confirmLabel: "Rename",
+    onSubmit: (next) => {
+      if (next === current) return;
+      const to = parent ? parent + "/" + next : next;
+      fileMoveApi(filePath, to)
+        .then(loadFiles)
+        .catch((e) => toast("Could not rename the file: " + e.message, true));
+    },
+  });
+}
+
+function deleteFile(filePath){
+  askConfirm({
+    title: "Delete file",
+    message: "Delete file “" + filePath + "”? This cannot be undone.",
+    confirmLabel: "Delete",
+  })
+    .then((yes) => {
+      if (!yes) return;
+      const q = userQuery("&path=" + encodeURIComponent(filePath));
+      return fetch(API + "/files" + q, { method: "DELETE", headers: authHeaders() })
+        .then(async (resp) => {
+          if (resp.ok){ loadFiles(); return; }
+          let detail = "HTTP " + resp.status;
+          try {
+            const j = await resp.json();
+            if (j && j.error) detail = j.error;
+          } catch (e){}
+          throw new Error(detail);
+        });
+    })
+    .catch((e) => toast("Could not delete the file: " + e.message, true));
+}
+
+// --- files panel: sharing ---------------------------------------------------------
+// The owner grants a user, a group or everyone access to a file or a folder —
+// read, write or delete, the ladder stacking (write carries read, delete
+// carries write) — as the house access entries on the service's metadata
+// store: OR OW OD for a user, GR GW GD for a group, XR XW XD for the public.
+// Entries inherit down directories, present and future. The Share… dialog of
+// a row manages the entries of that path; the "Shared with me" section shows
+// what the acting user holds access to as one tree per owner: the structure
+// comes from the owner's listing (?owner=, filtered to the readable records)
+// and the permission from the shared entries. Folder rows collapse like the
+// own tree's; the rows carry the actions the entry carries — a delete entry
+// adds the delete action, which reaches into the owner's tree through
+// ?owner=.
+let shareState = null; // { path }
+// The shared groups: one per owner with shares, each carrying the owner's
+// id, the flat shared entries (the permissions) and the owner's readable
+// listing (the structure). The collapse state survives refreshes, like the
+// own tree's.
+let sharedOwners = [];
+const collapsedSharedDirs = new Set();
+
+async function loadShared(){
+  try {
+    const resp = await fetch(API + "/files/shared" + userQuery(), { headers: authHeaders() });
+    if (!resp.ok){
+      $("shared-wrap").classList.add("hidden");
+      return;
+    }
+    const data = await resp.json();
+    const items = data.shared || [];
+    if (!items.length){
+      $("shared-wrap").classList.add("hidden");
+      return;
+    }
+    // Group by owner, keeping the order the listing reports (sorted by
+    // owner, then path).
+    const owners = [];
+    const byOwner = new Map();
+    for (const it of items){
+      if (!byOwner.has(it.owner)){
+        byOwner.set(it.owner, []);
+        owners.push(it.owner);
+      }
+      byOwner.get(it.owner).push(it);
+    }
+    sharedOwners = [];
+    for (const owner of owners){
+      const group = { owner: owner, items: byOwner.get(owner), files: [], dirs: [] };
+      sharedOwners.push(group);
+      // The structure comes from the owner's listing, filtered to the
+      // readable records; the permissions ride with the shared entries. A
+      // listing that fails leaves the group without a tree — the entries
+      // alone would only mislead.
+      try {
+        const lresp = await fetch(API + "/files" + ownerQuery(owner), { headers: authHeaders() });
+        if (lresp.ok){
+          const ldata = await lresp.json();
+          group.files = ldata.files || [];
+          group.dirs = ldata.dirs || [];
+        }
+      } catch (e){ /* the group renders without a tree */ }
+    }
+    renderSharedSection();
+    $("shared-wrap").classList.remove("hidden");
+  } catch (e){
+    $("shared-wrap").classList.add("hidden");
+  }
+}
+
+// renderSharedSection draws the groups from the cached state — a collapse
+// toggle re-renders without fetching again.
+function renderSharedSection(){
+  const list = $("shared-list");
+  list.innerHTML = "";
+  for (const group of sharedOwners){
+    const head = el("div", "shared-owner");
+    head.textContent = group.owner;
+    list.appendChild(head);
+    const ul = el("ul", "shared-tree");
+    list.appendChild(ul);
+    renderSharedTree(ul, group);
+  }
+}
+
+// renderSharedTree fills one owner's tree. The folder rows collapse; the
+// file rows carry the actions the entry carries — through ?owner=, since the
+// tree lives in someone else's workspace.
+function renderSharedTree(ul, group){
+  const perms = new Map();
+  for (const it of group.items) perms.set(it.path, it.perms);
+  const fill = (node, target, prefix) => {
+    for (const dn of [...node.dirs.keys()].sort()){
+      const sub = node.dirs.get(dn);
+      const dirPath = prefix ? prefix + "/" + dn : dn;
+      const key = group.owner + ":" + dirPath;
+      const collapsed = collapsedSharedDirs.has(key);
+      const li = el("li");
+      li.dataset.dir = dirPath;
+      const row = el("div", "file-item dir-row");
+      const arrow = el("span", "f-arrow");
+      arrow.textContent = collapsed ? "▸" : "▾";
+      const info = el("div", "f-info");
+      const name = el("div", "f-name");
+      name.textContent = "📁 " + dn;
+      // The row shows the name, the tooltip the full path and the owner.
+      name.title = dirPath + " — from " + group.owner;
+      const meta = el("div", "f-meta");
+      const n = sub.files.length + sub.dirs.size;
+      const p = perms.get(dirPath);
+      meta.textContent = n + (n === 1 ? " item" : " items") + (p ? " · " + p : "");
+      info.appendChild(name);
+      info.appendChild(meta);
+      row.appendChild(arrow);
+      row.appendChild(info);
+      // A folder row carries the delete action only when the entry carries
+      // it — the server checks the OD bits.
+      if (p === "delete"){
+        row.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          showContextMenu(e.clientX, e.clientY, [
+            {
+              label: "🗑 Delete",
+              action: () => deleteShared({ owner: group.owner, path: dirPath, kind: "dir", perms: p }),
+              danger: true,
+            },
+          ]);
+        });
+      }
+      row.title = (collapsed ? "Expand " : "Collapse ") + dn;
+      row.addEventListener("click", () => {
+        if (collapsedSharedDirs.has(key)) collapsedSharedDirs.delete(key);
+        else collapsedSharedDirs.add(key);
+        renderSharedSection();
+      });
+      li.appendChild(row);
+      target.appendChild(li);
+      if (!collapsed){
+        const subUl = document.createElement("ul");
+        li.appendChild(subUl);
+        fill(sub, subUl, dirPath);
+      }
+    }
+    for (const f of [...node.files].sort((a, b) => (a.path < b.path ? -1 : 1))){
+      const li = el("li", "file-item");
+      li.dataset.path = f.path;
+      const p = perms.get(f.path) || "";
+      const when = f.modified ? new Date(f.modified).toLocaleString() : "";
+      const info = el("div", "f-info");
+      const name = el("div", "f-name");
+      name.textContent = "📄 " + f.path.slice(f.path.lastIndexOf("/") + 1);
+      const previewable = !!previewKind(f.path);
+      const html = previewKind(f.path) === "html";
+      name.title = f.path + " — from " + group.owner +
+        (html ? " — click to open" : previewable ? " — click to preview" : "");
+      const meta = el("div", "f-meta");
+      meta.textContent = (p ? p + " · " : "") + fmtBytes(f.size) + (when ? " · " + when : "");
+      info.appendChild(name);
+      info.appendChild(meta);
+      if (previewable){
+        name.classList.add("f-previewable");
+        name.addEventListener("click", () => {
+          if (html) openInTab(f.path, group.owner);
+          else previewFile(f.path, f.size, group.owner);
+        });
+      }
+      li.appendChild(info);
+      li.addEventListener("contextmenu", (e) => {
+        const acts = [];
+        if (openableKind(f.path)) acts.push({ label: "↗ Open", action: () => openInTab(f.path, group.owner) });
+        if (previewable) acts.push({ label: "👁 Preview", action: () => previewFile(f.path, f.size, group.owner) });
+        acts.push({ label: "⬇ Download", action: () => downloadFile(f.path, group.owner) });
+        // A delete entry reaches the owner's tree: the delete action appears
+        // only when the entry carries it.
+        if (p === "delete"){
+          acts.push({
+            label: "🗑 Delete",
+            action: () => deleteShared({ owner: group.owner, path: f.path, kind: "file", perms: p }),
+            danger: true,
+          });
+        }
+        e.preventDefault();
+        showContextMenu(e.clientX, e.clientY, acts);
+      });
+      target.appendChild(li);
+    }
+  };
+  fill(fileTree(group.files, group.dirs), ul, "");
+}
+
+// deleteShared removes a path from the owner's tree through the delete
+// grant: DELETE with ?owner= carries the caller's identity, the server
+// checks the OD bits. A folder goes recursively — the count below it is the
+// owner's business, and the entry says the caller may take the folder.
+function deleteShared(it){
+  const msg = it.kind === "dir"
+    ? "Delete folder “" + it.path + "” from " + it.owner + "'s workspace, with everything below it? This cannot be undone."
+    : "Delete file “" + it.path + "” from " + it.owner + "'s workspace? This cannot be undone.";
+  askConfirm({
+    title: "Delete shared " + (it.kind === "dir" ? "folder" : "file"),
+    message: msg,
+    confirmLabel: "Delete",
+  })
+    .then((yes) => {
+      if (!yes) return;
+      const q = ownerQuery(it.owner, "&path=" + encodeURIComponent(it.path) +
+        (it.kind === "dir" ? "&recursive=true" : ""));
+      return fetch(API + (it.kind === "dir" ? "/folders" : "/files") + q, {
+        method: "DELETE",
+        headers: authHeaders(),
+      }).then(async (resp) => {
+        if (resp.ok){ loadFiles(); return; }
+        let detail = "HTTP " + resp.status;
+        try {
+          const j = await resp.json();
+          if (j && j.error) detail = j.error;
+        } catch (e){}
+        throw new Error(detail);
+      });
+    })
+    .catch((e) => toast("Could not delete the shared path: " + e.message, true));
+}
+
+function openShareDialog(path){
+  shareState = { path: path };
+  $("share-head").textContent = "Share “" + path + "”";
+  $("share-type").value = "user";
+  $("share-grantee").value = "";
+  $("share-perms").value = "read";
+  syncShareGrantee();
+  $("share-modal").classList.remove("hidden");
+  $("share-grantee").focus();
+  refreshShareGrants();
+}
+
+// syncShareGrantee shows the grantee id input for the user and the group
+// tiers and hides it for the public one — the public tier names everyone,
+// its id is the public id, nothing to type.
+function syncShareGrantee(){
+  const input = $("share-grantee");
+  const pub = $("share-type").value === "public";
+  input.classList.toggle("hidden", pub);
+  input.placeholder = "Grantee " + $("share-type").value + " id";
+}
+
+function closeShareDialog(){
+  shareState = null;
+  $("share-modal").classList.add("hidden");
+}
+
+async function refreshShareGrants(){
+  const st = shareState;
+  if (!st) return;
+  const box = $("share-grants");
+  box.innerHTML = '<div class="muted" style="padding:6px 10px">Loading…</div>';
+  try {
+    const resp = await fetch(API + "/files/share" + userQuery("&path=" + encodeURIComponent(st.path)),
+      { headers: authHeaders() });
+    const j = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(j.error || ("HTTP " + resp.status));
+    if (shareState !== st) return; // the dialog moved on while the fetch ran
+    renderShareGrants(j.access || []);
+  } catch (e){
+    if (shareState !== st) return;
+    box.innerHTML = "";
+    const row = el("div", "muted");
+    row.style.padding = "6px 10px";
+    row.textContent = "Could not load the access entries: " + e.message;
+    box.appendChild(row);
+  }
+}
+
+// renderShareGrants lists the access entries of the path: one row per entry,
+// the code badge and the id it names. The owner's own entries are the
+// workspace, not a share — they stay out of the rows, and the note below
+// carries the "only you" truth while no other entry exists.
+function renderShareGrants(access){
+  const box = $("share-grants");
+  box.innerHTML = "";
+  const me = getUser();
+  let others = 0;
+  for (const a of access){
+    const mine = a.id === me && (a.type === "OR" || a.type === "OW" || a.type === "OD");
+    if (mine) continue;
+    others++;
+    const row = el("div", "share-grant");
+    const code = el("span", "badge");
+    code.textContent = a.type; // OR OW OD GR GW GD XR XW XD
+    const id = el("span", "gid");
+    id.textContent = a.id === "*" ? "everyone (public)" : a.id;
+    const btn = el("button", "btn dl-btn");
+    btn.textContent = "Revoke";
+    btn.addEventListener("click", () => revokeShare(a.type, a.id));
+    row.appendChild(code);
+    row.appendChild(id);
+    row.appendChild(btn);
+    box.appendChild(row);
+  }
+  if (!others){
+    const row = el("div", "muted");
+    row.style.padding = "6px 10px";
+    row.textContent = "Not shared yet — only you can see this path.";
+    box.appendChild(row);
+  }
+}
+
+function addShare(){
+  const st = shareState;
+  if (!st) return;
+  const type = $("share-type").value;
+  const grantee = $("share-grantee").value.trim();
+  if (type !== "public" && !grantee){
+    toast("Enter the " + type + " id to grant access to", true);
+    return;
+  }
+  const perms = $("share-perms").value;
+  fetch(API + "/files/share" + userQuery(), {
+    method: "PUT",
+    headers: authHeaders(),
+    body: JSON.stringify({
+      path: st.path,
+      grantee_type: type,
+      grantee_id: grantee,
+      perms: perms,
+    }),
+  })
+    .then(async (resp) => {
+      const j = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(j.error || ("HTTP " + resp.status));
+      $("share-grantee").value = "";
+      renderShareGrants(j.access || []);
+      toast("Granted " + perms + " access to " +
+        (type === "public" ? "everyone" : grantee));
+    })
+    .catch((e) => toast("Could not grant access: " + e.message, true));
+}
+
+function revokeShare(type, id){
+  const st = shareState;
+  if (!st) return;
+  fetch(API + "/files/share" +
+      userQuery("&path=" + encodeURIComponent(st.path) +
+        "&type=" + encodeURIComponent(type) + "&id=" + encodeURIComponent(id)), {
+    method: "DELETE",
+    headers: authHeaders(),
+  })
+    .then(async (resp) => {
+      const j = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(j.error || ("HTTP " + resp.status));
+      renderShareGrants(j.access || []);
+      toast("Revoked the " + type + " entry for " + (id === "*" ? "everyone" : id));
+    })
+    .catch((e) => toast("Could not revoke the grant: " + e.message, true));
+}
+
+$("share-add-btn").addEventListener("click", addShare);
+$("share-close").addEventListener("click", closeShareDialog);
+$("share-modal").addEventListener("click", (e) => {
+  if (e.target === $("share-modal")) closeShareDialog();
+});
+$("share-type").addEventListener("change", syncShareGrantee);
+$("share-grantee").addEventListener("keydown", (e) => {
+  if (e.key === "Enter"){ e.preventDefault(); addShare(); }
+});
+
+// --- files panel: move dialog --------------------------------------------------
+// Moving asks for the target folder in a dialog that lists every folder of
+// the workspace — no typing paths, no guessing. The file's current folder is
+// preselected and marked; "Move here" stays disabled until a different
+// folder is picked. Escape, the backdrop and Cancel all close it.
+let moveState = null; // { path, parent, selected }
+
+function openMoveDialog(filePath){
+  const slash = filePath.lastIndexOf("/");
+  const parent = slash >= 0 ? filePath.slice(0, slash) : "";
+  moveState = { path: filePath, parent: parent, selected: parent };
+  $("move-head").textContent = "Move “" + filePath.slice(slash + 1) + "” — pick a folder";
+  renderMoveOptions();
+  $("move-modal").classList.remove("hidden");
+}
+
+function renderMoveOptions(){
+  const st = moveState;
+  const box = $("move-list");
+  box.innerHTML = "";
+  const add = (value, label, depth, full) => {
+    const row = el("div", "move-opt");
+    row.style.paddingLeft = (10 + depth * 16) + "px";
+    row.title = full || label;
+    const text = document.createElement("span");
+    text.textContent = (depth === 0 ? "🏠 " : "📁 ") + label;
+    row.appendChild(text);
+    if (value === st.parent){
+      const cur = el("span", "cur");
+      cur.textContent = " (current folder)";
+      row.appendChild(cur);
+    }
+    if (value === st.selected) row.classList.add("active");
+    row.addEventListener("click", () => { st.selected = value; renderMoveOptions(); });
+    box.appendChild(row);
+  };
+  add("", "Workspace root", 0, "The session workspace root");
+  for (const d of lastDirs){
+    const slash = d.lastIndexOf("/");
+    add(d, slash >= 0 ? d.slice(slash + 1) : d, d.split("/").length, d);
+  }
+  $("move-confirm").disabled = st.selected === st.parent;
+}
+
+function closeMoveDialog(){
+  moveState = null;
+  $("move-modal").classList.add("hidden");
+}
+
+function confirmMove(){
+  const st = moveState;
+  if (!st) return;
+  closeMoveDialog();
+  const base = st.path.slice(st.path.lastIndexOf("/") + 1);
+  const to = st.selected ? st.selected + "/" + base : base;
+  fileMoveApi(st.path, to)
+    .then(loadFiles)
+    .catch((e) => toast("Could not move the file: " + e.message, true));
+}
+
+// --- files panel: drag & drop to move ------------------------------------------
+// A row dragged inside the tree moves: onto a folder row it lands in that
+// folder, onto the list background it lands in the workspace root. Folders
+// drag too. The drag carries its own MIME type, so the panel's upload zone
+// (which only reacts to the browser's "Files" type) stays out of the way.
+// dndPath is the source of truth — getData is empty during dragover in some
+// browsers.
+const DND_MIME = "text/x-ca-file";
+let dndPath = "";
+let dndKind = ""; // "file" | "dir"
+
+function startRowDrag(e, kind, path, srcEl){
+  dndPath = path;
+  dndKind = kind;
+  e.dataTransfer.setData(DND_MIME, path);
+  e.dataTransfer.effectAllowed = "move";
+  srcEl.classList.add("dragging");
+}
+
+function endRowDrag(){
+  dndPath = "";
+  dndKind = "";
+  document.querySelectorAll(".dragging").forEach((n) => n.classList.remove("dragging"));
+  clearDropHint();
+}
+
+// The innermost folder under the pointer; null means the list background,
+// i.e. the workspace root.
+function dropTargetLi(e){
+  const t = e.target;
+  return t && t.closest ? t.closest("li[data-dir]") : null;
+}
+
+function clearDropHint(){
+  document.querySelectorAll("li.drop-target").forEach((n) => n.classList.remove("drop-target"));
+}
+
+function initFileDnd(){
+  const list = $("file-list");
+  list.addEventListener("dragover", (e) => {
+    if (!dndPath) return;
+    e.preventDefault(); // required for the list to accept the drop
+    e.dataTransfer.dropEffect = "move";
+    clearDropHint();
+    const li = dropTargetLi(e);
+    if (li) li.classList.add("drop-target");
+  });
+  list.addEventListener("dragleave", (e) => {
+    if (!dndPath) return;
+    if (!list.contains(e.relatedTarget)) clearDropHint();
+  });
+  list.addEventListener("drop", (e) => {
+    if (!dndPath) return;
+    e.preventDefault();
+    const li = dropTargetLi(e);
+    const target = li ? li.dataset.dir : "";
+    const path = dndPath;
+    const kind = dndKind;
+    const base = path.slice(path.lastIndexOf("/") + 1);
+    const to = target ? target + "/" + base : base;
+    endRowDrag();
+    if (to === path) return; // dropped where it already is
+    if (kind === "dir" && target && (target === path || target.indexOf(path + "/") === 0)){
+      toast("A folder cannot be moved into itself.", true);
+      return;
+    }
+    if (kind === "file"){
+      fileMoveApi(path, to)
+        .then(loadFiles)
+        .catch((e2) => toast("Could not move the file: " + e2.message, true));
+    } else {
+      folderApi("PUT", userQuery(), { from: path, to: to })
+        .then(loadFiles)
+        .catch((e2) => toast("Could not move the folder: " + e2.message, true));
+    }
+  });
+}
+
+$("move-cancel").addEventListener("click", closeMoveDialog);
+$("move-confirm").addEventListener("click", confirmMove);
+$("move-modal").addEventListener("click", (e) => {
+  if (e.target === $("move-modal")) closeMoveDialog();
+});
+
+// --- name dialog ------------------------------------------------------------------
+// One line of input in the page's own style — folder and file names are no
+// longer asked for through window.prompt, whose native look matches nothing
+// else on the page. Enter confirms; Cancel, Escape and the backdrop close.
+let nameState = null; // { onSubmit }
+
+function openNameDialog(opts){
+  nameState = { onSubmit: opts.onSubmit };
+  $("name-head").textContent = opts.title;
+  $("name-input").value = opts.value || "";
+  $("name-confirm").textContent = opts.confirmLabel || "OK";
+  $("name-modal").classList.remove("hidden");
+  const input = $("name-input");
+  input.focus();
+  input.select();
+}
+
+function closeNameDialog(){
+  nameState = null;
+  $("name-modal").classList.add("hidden");
+}
+
+function confirmName(){
+  const st = nameState;
+  if (!st) return;
+  const value = $("name-input").value.trim();
+  closeNameDialog();
+  if (value) st.onSubmit(value);
+}
+
+$("name-cancel").addEventListener("click", closeNameDialog);
+$("name-confirm").addEventListener("click", confirmName);
+$("name-modal").addEventListener("click", (e) => {
+  if (e.target === $("name-modal")) closeNameDialog();
+});
+$("name-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter"){ e.preventDefault(); confirmName(); }
+});
+
+// --- confirm dialog ----------------------------------------------------------------
+// Destructive actions ask in the page's own style too — no native confirm(),
+// whose look matches nothing else here. The promise resolves true only when
+// the danger-coloured button is clicked; Cancel, Escape and the backdrop all
+// answer no. Cancel takes the initial focus, so Enter cannot confirm by
+// accident.
+let confirmState = null; // { resolve }
+
+function askConfirm(opts){
+  return new Promise((resolve) => {
+    confirmState = { resolve: resolve };
+    $("confirm-head").textContent = opts.title;
+    $("confirm-msg").textContent = opts.message;
+    $("confirm-ok").textContent = opts.confirmLabel || "OK";
+    $("confirm-modal").classList.remove("hidden");
+    $("confirm-cancel").focus();
+  });
+}
+
+function settleConfirm(answer){
+  const st = confirmState;
+  confirmState = null;
+  $("confirm-modal").classList.add("hidden");
+  if (st) st.resolve(answer);
+}
+
+$("confirm-cancel").addEventListener("click", () => settleConfirm(false));
+$("confirm-ok").addEventListener("click", () => settleConfirm(true));
+$("confirm-modal").addEventListener("click", (e) => {
+  if (e.target === $("confirm-modal")) settleConfirm(false);
+});
+
+// --- files panel: right-click context menu ---------------------------------------
+// Rows carry their actions in a context menu instead of a row of icon
+// buttons: right-click a file or a folder row for what you can do with it.
+// The menu closes on any click, on Escape, when the list scrolls, and when
+// another context menu opens elsewhere.
+function showContextMenu(x, y, items){
+  closeContextMenu();
+  const m = $("ctx-menu");
+  m.innerHTML = "";
+  for (const it of items){
+    const row = el("div", "ctx-item" + (it.danger ? " danger" : ""));
+    row.textContent = it.label;
+    row.addEventListener("click", (e) => {
+      e.stopPropagation();
+      closeContextMenu();
+      it.action();
+    });
+    m.appendChild(row);
+  }
+  m.classList.remove("hidden");
+  // Clamp into the viewport so the menu stays reachable near an edge.
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.min(x, Math.max(8, window.innerWidth - r.width - 8)) + "px";
+  m.style.top = Math.min(y, Math.max(8, window.innerHeight - r.height - 8)) + "px";
+}
+
+function closeContextMenu(){
+  $("ctx-menu").classList.add("hidden");
+}
+
+document.addEventListener("click", closeContextMenu);
+// A context menu that no row handled (right-click on empty space) closes
+// ours; the row handlers mark their event as handled via preventDefault.
+document.addEventListener("contextmenu", (e) => {
+  if (!e.defaultPrevented) closeContextMenu();
+});
+$("files-scroll").addEventListener("scroll", closeContextMenu);
+document.querySelector(".nav-body").addEventListener("scroll", closeContextMenu);
+window.addEventListener("blur", closeContextMenu);
+
+async function loadFiles(){
+  const list = $("file-list");
+  list.innerHTML = '<li class="muted" style="padding:8px">Loading…</li>';
+  try {
+    const resp = await fetch(API + "/files" + userQuery(), { headers: authHeaders() });
+    if (!resp.ok){
+      list.innerHTML = '<li class="muted" style="padding:8px">HTTP ' + resp.status + "</li>";
+      return;
+    }
+    const data = await resp.json();
+    const files = data.files || [];
+    const dirs = data.dirs || [];
+    lastDirs = dirs;
+    // The metadata store decides whether sharing exists: with it the panel
+    // offers the Share… action and the "Shared with me" section, without it
+    // the workspaces stay owner-only.
+    filesMetaOn = !!data.meta;
+    if (filesMetaOn) loadShared();
+    else $("shared-wrap").classList.add("hidden");
+    list.innerHTML = "";
+    if (!files.length && !dirs.length){
+      list.innerHTML = '<li class="muted" style="padding:8px">The workspace is empty.</li>';
+      return;
+    }
+    renderFileTree(files, dirs);
+  } catch (e){
+    list.innerHTML = '<li class="muted" style="padding:8px">Error: ' + escapeHtml(e.message) + "</li>";
+  }
+}
+
+async function downloadFile(path, owner){
+  try {
+    const resp = await fetch(API + "/files/download" + ownerQuery(owner, "&path=" + encodeURIComponent(path)),
+      { headers: authHeaders() });
+    if (!resp.ok){
+      let detail = "HTTP " + resp.status;
+      try { const j = await resp.json(); if (j.error) detail = j.error; } catch (e) {}
+      toast("Download failed: " + detail, true);
+      return;
+    }
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = path.split("/").pop() || "download";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  } catch (e){
+    toast("Download error: " + e.message, true);
+  }
+}
+
+// --- file preview ----------------------------------------------------------------
+// PDF, HTML, CSV, JSON, YAML, Markdown, plain text, PPTX decks, DOCX documents
+// and XLSX workbooks preview in a modal. The bytes come from the download
+// endpoint via fetch, so the bearer token rides along (a bare iframe src could
+// not send it). Untrusted document markup (HTML pages, DOCX conversions)
+// renders in a sandboxed srcdoc iframe: the document gets an opaque origin, so
+// its scripts can never reach this page or read the token. DOCX and XLSX use
+// vendored browser bundles (mammoth, SheetJS) that load on first preview —
+// see vendor/NOTICE.txt.
+const PREVIEW_TEXT_MAX = 2 * 1024 * 1024;  // csv / md / txt / json / yaml / html
+const PREVIEW_PDF_MAX = 50 * 1024 * 1024;  // pdf / pptx / docx / xlsx / image
+const CSV_PREVIEW_ROWS = 500;
+const XLSX_PREVIEW_ROWS = 500;
+const XLSX_PREVIEW_COLS = 64;
+
+function previewKind(path){
+  const ext = path.split(".").pop().toLowerCase();
+  if (ext === "pdf") return "pdf";
+  if (ext === "jpg" || ext === "jpeg" || ext === "png") return "image";
+  if (ext === "html" || ext === "htm") return "html";
+  if (ext === "csv") return "csv";
+  if (ext === "json") return "json";
+  if (ext === "yaml" || ext === "yml") return "yaml";
+  if (ext === "md" || ext === "markdown") return "md";
+  if (ext === "txt") return "txt";
+  if (ext === "pptx") return "pptx";
+  if (ext === "ppt") return "ppt";
+  if (ext === "docx") return "docx";
+  if (ext === "doc") return "doc";
+  // SheetJS reads the legacy .xls (BIFF) as well as the modern formats.
+  if (ext === "xlsx" || ext === "xlsm" || ext === "xls") return "xlsx";
+  return null;
+}
+
+// openableKind: the kinds a dedicated browser tab can display natively — the
+// Open action. Office formats the browser cannot render are not openable;
+// they stay preview and download only.
+function openableKind(path){
+  const k = previewKind(path);
+  return (k === "html" || k === "image" || k === "pdf" || k === "txt" ||
+          k === "md" || k === "json" || k === "yaml" || k === "csv") ? k : null;
+}
+
+// openInTab shows the file in a dedicated browser tab through the view
+// endpoint, which serves it inline — HTML sandboxed by CSP, so scripts in an
+// untrusted file can never reach this page or its token. window.open cannot
+// send an Authorization header, so the tab URL carries the static token as a
+// query parameter when one is set. The owner argument reaches into another
+// user's workspace — the tab carries ?owner= and the server checks the grant.
+function openInTab(path, owner){
+  let q = ownerQuery(owner, "&path=" + encodeURIComponent(path));
+  const t = getToken();
+  if (t) q += "&token=" + encodeURIComponent(t);
+  window.open(API + "/files/view" + q, "_blank");
+}
+
+// Minimal CSV parser: quoted fields, "" escapes, comma separator, \n / \r\n
+// line endings and a leading BOM.
+function parseCsv(text){
+  if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+  const rows = [];
+  let row = [], field = "", inQ = false;
+  for (let i = 0; i < text.length; i++){
+    const ch = text[i];
+    if (inQ){
+      if (ch !== '"'){ field += ch; continue; }
+      if (text[i + 1] === '"'){ field += '"'; i++; }
+      else inQ = false;
+    } else if (ch === '"'){
+      inQ = true;
+    } else if (ch === ","){
+      row.push(field); field = "";
+    } else if (ch === "\n" || ch === "\r"){
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      row.push(field); field = "";
+      rows.push(row); row = [];
+    } else {
+      field += ch;
+    }
+  }
+  if (field !== "" || row.length){ row.push(field); rows.push(row); }
+  return rows;
+}
+
+function csvTable(text){
+  const wrap = el("div", "pv-scroll");
+  const rows = parseCsv(text);
+  if (!rows.length || (rows.length === 1 && rows[0].length === 1 && rows[0][0] === "")){
+    wrap.appendChild(el("div", "pv-note", "The file is empty."));
+    return wrap;
+  }
+  const table = el("table", "pv-table");
+  rows.slice(0, CSV_PREVIEW_ROWS).forEach((cells, ri) => {
+    const tr = el("tr");
+    // The first row is the header when the CSV has one.
+    cells.forEach((cell) => {
+      const td = el(ri === 0 ? "th" : "td");
+      td.textContent = cell;
+      tr.appendChild(td);
+    });
+    table.appendChild(tr);
+  });
+  wrap.appendChild(table);
+  if (rows.length > CSV_PREVIEW_ROWS){
+    wrap.appendChild(el("div", "pv-note",
+      "Showing the first " + CSV_PREVIEW_ROWS + " of " + rows.length +
+      " rows — download for the full file."));
+  }
+  return wrap;
+}
+
+// jsonView pretty-prints JSON, so a minified or messy file reads as a tree.
+// A file that does not parse shows its raw text plus a note why.
+function jsonView(text){
+  const wrap = el("div");
+  let shown = text;
+  try {
+    shown = JSON.stringify(JSON.parse(text), null, 2);
+  } catch (e){
+    wrap.appendChild(el("div", "pv-note", "Not valid JSON (" + escapeHtml(e.message) + ") — showing the raw file."));
+  }
+  const pre = el("pre", "pv-text");
+  pre.textContent = shown;
+  wrap.appendChild(pre);
+  return wrap;
+}
+
+// Blob URLs a preview created; closePreview revokes them all.
+let previewUrls = [];
+function rememberUrl(u){ previewUrls.push(u); return u; }
+
+// --- docx / xlsx / pptx preview: vendored bundles ------------------------------
+// DOCX, XLSX and PPTX need real parsers; the page loads the vendored bundles
+// (mammoth, SheetJS, PPTXjs — see vendor/NOTICE.txt) lazily, on the first
+// preview that needs them, so the page itself stays small and nothing is
+// fetched from a CDN. The global check makes the loader a no-op once a
+// bundle is loaded (and lets the DOM test harness pre-inject the bundles).
+const vendorPromises = {};
+function loadVendorScript(file, globalName){
+  if (window[globalName]) return Promise.resolve();
+  if (!vendorPromises[file]){
+    vendorPromises[file] = new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = "/vendor/" + file;
+      s.onload = () => resolve();
+      s.onerror = () => {
+        delete vendorPromises[file];
+        reject(new Error("could not load " + file));
+      };
+      document.head.appendChild(s);
+    });
+  }
+  return vendorPromises[file];
+}
+
+// The deck viewer currently open, so closePreview can destroy it.
+let pptxViewer = null;
+
+// pptxPreview mounts the vendored PPTXjs viewer into host and loads the deck
+// into it. The viewer measures its container to fit the slides, so the
+// wrapper has to be in the DOM before load runs — hence the host parameter.
+// Slides stack in a scrolling list, scaled to the modal width; the viewer
+// re-fits itself on resize and strips unsafe link targets from the file.
+async function pptxPreview(buf, host){
+  await loadVendorScript("pptxjs.umd.js", "PPTXjs");
+  const wrap = el("div", "ppt-view");
+  host.appendChild(wrap);
+  const viewer = new window.PPTXjs.PptxViewer(wrap, {
+    mode: "list",     // all slides stacked, like pages of a document
+    scale: "fit",     // fit the modal width
+    keyboard: false,  // the modal owns Escape; the viewer adds no shortcuts
+  });
+  try {
+    await viewer.load(buf);
+  } catch (e){
+    viewer.destroy();
+    throw e;
+  }
+  pptxViewer = viewer;
+  return wrap;
+}
+
+// docxPreview converts the document with mammoth and renders the semantic
+// HTML it produces. Mammoth does not sanitise its output (links and other
+// content from the file can end up in the HTML), so — like the HTML preview —
+// the result renders in a sandboxed srcdoc iframe with an opaque origin.
+async function docxPreview(buf){
+  await loadVendorScript("mammoth.browser.min.js", "mammoth");
+  const result = await window.mammoth.convertToHtml({ arrayBuffer: buf });
+  const fr = el("iframe");
+  fr.setAttribute("sandbox", "allow-scripts");
+  fr.srcdoc = docxDocument(result.value || "", result.messages || []);
+  fr.title = "docx preview";
+  return fr;
+}
+
+// docxDocument wraps mammoth's markup in a small styled page. The iframe is
+// sandboxed, so this document is self-contained and cannot affect the page.
+function docxDocument(bodyHtml, messages){
+  const warn = messages.length
+    ? '<p style="color:#888;font-size:12px">' + messages.length +
+      " conversion warning(s) were raised while reading the document.</p>"
+    : "";
+  return '<!doctype html><html><head><meta charset="utf-8"><style>' +
+    "body{font:16px/1.6 Georgia,'Times New Roman',serif;color:#1a1a1a;" +
+    "max-width:760px;margin:24px auto;padding:0 20px}" +
+    "h1{font-size:26px}h2{font-size:21px}h3{font-size:18px}h4,h5,h6{font-size:16px}" +
+    "table{border-collapse:collapse;margin:12px 0}" +
+    "td,th{border:1px solid #999;padding:4px 10px;text-align:left}" +
+    "img{max-width:100%}a{color:#1a56db}" +
+    "</style></head><body>" + warn + bodyHtml + "</body></html>";
+}
+
+// xlsxPreview reads the workbook with SheetJS and shows one table per sheet,
+// switched by tabs. Cells render their formatted text (.w — number formats
+// and dates included), falling back to the raw value. The grid is walked
+// with explicit bounds so a sheet that claims a huge used range cannot hang
+// the tab: rows and columns are capped and the note says so.
+async function xlsxPreview(buf){
+  await loadVendorScript("xlsx.full.min.js", "XLSX");
+  const X = window.XLSX;
+  const wb = X.read(new Uint8Array(buf), { type: "array", cellDates: true });
+  const wrap = el("div", "xlsx-view");
+  if (!wb.SheetNames || !wb.SheetNames.length){
+    wrap.appendChild(el("div", "pv-note", "The workbook has no sheets."));
+    return wrap;
+  }
+  const grid = el("div", "xlsx-grid");
+  wrap.appendChild(grid);
+  const show = (name) => {
+    grid.innerHTML = "";
+    grid.appendChild(xlsxSheetTable(X, wb.Sheets[name], name));
+    [...wrap.querySelectorAll(".xlsx-tab")].forEach((b) => {
+      b.classList.toggle("active", b.textContent === name);
+    });
+  };
+  if (wb.SheetNames.length > 1){
+    const tabs = el("div", "xlsx-tabs");
+    wb.SheetNames.forEach((name, i) => {
+      // Sheet names come from the file — textContent, never innerHTML.
+      const b = el("button", "xlsx-tab");
+      b.textContent = name;
+      b.addEventListener("click", () => show(name));
+      if (i === 0) b.classList.add("active");
+      tabs.appendChild(b);
+    });
+    wrap.insertBefore(tabs, grid);
+  }
+  show(wb.SheetNames[0]);
+  return wrap;
+}
+
+// xlsxSheetTable draws one sheet: a plain grid of cells, capped at
+// XLSX_PREVIEW_ROWS × XLSX_PREVIEW_COLS with a note when it truncates.
+function xlsxSheetTable(X, ws, name){
+  const out = el("div", "pv-scroll");
+  if (!ws || !ws["!ref"]){
+    // The sheet name comes from the file: textContent, never innerHTML.
+    const note = el("div", "pv-note");
+    note.textContent = "The sheet “" + name + "” is empty.";
+    out.appendChild(note);
+    return out;
+  }
+  const range = X.utils.decode_range(ws["!ref"]);
+  const maxR = Math.min(range.e.r, range.s.r + XLSX_PREVIEW_ROWS - 1);
+  const maxC = Math.min(range.e.c, range.s.c + XLSX_PREVIEW_COLS - 1);
+  const table = el("table", "pv-table");
+  for (let r = range.s.r; r <= maxR; r++){
+    const tr = document.createElement("tr");
+    for (let c = range.s.c; c <= maxC; c++){
+      const td = document.createElement("td");
+      const cell = ws[X.utils.encode_cell({ r: r, c: c })];
+      if (cell) td.textContent = xlsxCellText(cell);
+      tr.appendChild(td);
+    }
+    table.appendChild(tr);
+  }
+  out.appendChild(table);
+  if (range.e.r > maxR || range.e.c > maxC){
+    out.appendChild(el("div", "pv-note",
+      "Showing the first " + (maxR - range.s.r + 1) + " rows × " +
+      (maxC - range.s.c + 1) + " columns of " + (range.e.r - range.s.r + 1) +
+      " × " + (range.e.c - range.s.c + 1) + " — download for the full sheet."));
+  }
+  return out;
+}
+
+// xlsxCellText prefers the formatted text SheetJS computes (.w), so number
+// formats and dates read the way they do in Excel; dates without a format
+// fall back to a locale string.
+function xlsxCellText(cell){
+  if (cell.w != null) return cell.w;
+  if (cell.v instanceof Date) return cell.v.toLocaleString();
+  if (cell.v == null) return "";
+  return String(cell.v);
+}
+
+function openPreviewModal(title, meta){
+  $("preview-title").textContent = title;
+  $("preview-meta").textContent = meta || "";
+  $("preview-body").innerHTML = "";
+  $("preview-body").appendChild(el("div", "pv-note", "Loading…"));
+  $("preview-modal").classList.remove("hidden");
+}
+
+function closePreview(){
+  $("preview-modal").classList.add("hidden");
+  if (pptxViewer){ pptxViewer.destroy(); pptxViewer = null; }
+  $("preview-body").innerHTML = "";
+  previewUrls.forEach((u) => URL.revokeObjectURL(u));
+  previewUrls = [];
+}
+
+async function previewFile(path, size, owner){
+  const kind = previewKind(path);
+  if (!kind) return;
+  const cap = (kind === "pdf" || kind === "pptx" || kind === "docx" || kind === "xlsx" || kind === "image")
+    ? PREVIEW_PDF_MAX : PREVIEW_TEXT_MAX;
+  if (size != null && size > cap){
+    toast(fmtBytes(size) + " is too large for a preview — use Download.", true);
+    return;
+  }
+  if (kind === "ppt" || kind === "doc"){
+    // Legacy .ppt/.doc are binary compound files; nothing in the browser reads them.
+    const was = kind === "ppt" ? ".ppt" : ".doc";
+    const to = kind === "ppt" ? ".pptx" : ".docx";
+    const what = kind === "ppt" ? "deck" : "document";
+    openPreviewModal(path, fmtBytes(size));
+    const b = $("preview-body");
+    b.innerHTML = "";
+    b.appendChild(el("div", "pv-note",
+      "Legacy " + was + " is a binary format the browser cannot read. Convert the " +
+      what + " to " + to + " — e.g. with LibreOffice — or download the file."));
+    return;
+  }
+  openPreviewModal(path, fmtBytes(size));
+  const body = $("preview-body");
+  try {
+    const resp = await fetch(API + "/files/download" + ownerQuery(owner, "&path=" + encodeURIComponent(path)),
+      { headers: authHeaders() });
+    if (!resp.ok){
+      let detail = "HTTP " + resp.status;
+      try { const j = await resp.json(); if (j.error) detail = j.error; } catch (e) {}
+      throw new Error(detail);
+    }
+    body.innerHTML = "";
+    if (kind === "pdf"){
+      const blob = await resp.blob();
+      const fr = el("iframe");
+      fr.src = rememberUrl(URL.createObjectURL(new Blob([blob], { type: "application/pdf" })));
+      fr.title = path;
+      body.appendChild(fr);
+    } else if (kind === "image"){
+      const blob = await resp.blob();
+      // The MIME comes from the extension, not the download's Content-Type:
+      // the endpoint serves attachments as octet-stream.
+      const mime = path.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
+      const img = el("img", "pv-image");
+      img.alt = path;
+      img.title = path;
+      // A file that is not really an image (or is corrupt) would show the
+      // browser's broken-image glyph; a readable note serves better.
+      img.onerror = () => {
+        body.innerHTML = "";
+        body.appendChild(el("div", "pv-err",
+          path + " could not be displayed — the file may be corrupt or not really " +
+          (mime === "image/png" ? "a PNG." : "a JPEG.")));
+      };
+      img.src = rememberUrl(URL.createObjectURL(new Blob([blob], { type: mime })));
+      body.appendChild(img);
+    } else if (kind === "html"){
+      const text = await resp.text();
+      const fr = el("iframe");
+      // sandbox without allow-same-origin: opaque origin, scripts cannot touch
+      // this page. The bytes never reach the server as a rendered document.
+      fr.setAttribute("sandbox", "allow-scripts");
+      fr.srcdoc = text;
+      fr.title = path;
+      body.appendChild(fr);
+    } else if (kind === "pptx"){
+      await pptxPreview(await resp.arrayBuffer(), body);
+    } else if (kind === "docx"){
+      body.appendChild(await docxPreview(await resp.arrayBuffer()));
+    } else if (kind === "xlsx"){
+      body.appendChild(await xlsxPreview(await resp.arrayBuffer()));
+    } else {
+      const text = await resp.text();
+      if (kind === "csv") body.appendChild(csvTable(text));
+      else if (kind === "md") body.appendChild(el("div", "pv-scroll md", mdRender(text)));
+      else if (kind === "json") body.appendChild(jsonView(text));
+      else {
+        // txt and yaml: the raw text, monospaced.
+        const pre = el("pre", "pv-text");
+        pre.textContent = text;
+        body.appendChild(pre);
+      }
+    }
+  } catch (e){
+    body.innerHTML = "";
+    body.appendChild(el("div", "pv-err", "Preview failed: " + escapeHtml(e.message)));
+  }
+}
+
+$("preview-close").addEventListener("click", closePreview);
+$("preview-modal").addEventListener("click", (e) => {
+  if (e.target === $("preview-modal")) closePreview();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (!$("preview-modal").classList.contains("hidden")) closePreview();
+  if (!$("move-modal").classList.contains("hidden")) closeMoveDialog();
+  if (!$("name-modal").classList.contains("hidden")) closeNameDialog();
+  if (!$("confirm-modal").classList.contains("hidden")) settleConfirm(false);
+  if (!$("share-modal").classList.contains("hidden")) closeShareDialog();
+  if (!$("settings-modal").classList.contains("hidden")) closeSettings();
+  closeContextMenu();
+});
+
+function refreshFilesIfOpen(){
+  if (!$("files").classList.contains("hidden")) loadFiles();
+}
+
+// --- drag & drop upload in the Files panel --------------------------------------
+// Dragging files onto the panel uploads them, the same as the paperclip button.
+// The depth counter keeps the highlight steady while the pointer crosses child
+// elements — otherwise every enter/leave pair on a child would toggle it.
+function initFilesDropZone(){
+  const panel = $("files");
+  let depth = 0;
+  const hasFiles = (e) => {
+    const t = e.dataTransfer && e.dataTransfer.types;
+    return !!t && Array.prototype.indexOf.call(t, "Files") !== -1;
+  };
+  panel.addEventListener("dragenter", (e) => {
+    if (!hasFiles(e)) return;
+    depth++;
+    panel.classList.add("drop-active");
+  });
+  panel.addEventListener("dragover", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault(); // required for the panel to accept the drop
+    e.dataTransfer.dropEffect = "copy";
+  });
+  panel.addEventListener("dragleave", (e) => {
+    if (!hasFiles(e)) return;
+    depth--;
+    if (depth <= 0){ depth = 0; panel.classList.remove("drop-active"); }
+  });
+  panel.addEventListener("drop", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    depth = 0;
+    panel.classList.remove("drop-active");
+    uploadFiles(e.dataTransfer.files);
+  });
+  // Without this a file dropped anywhere else would make the browser navigate
+  // to it.
+  window.addEventListener("dragover", (e) => e.preventDefault());
+  window.addEventListener("drop", (e) => e.preventDefault());
+}
+
+// --- resizable workspace ---------------------------------------------------------
+// The files panel on the right edge resizes from its left strip, and the
+// width is kept in localStorage.
+const SIDEBAR_WIDTH_KEY = "ca_sidebar_w";
+const SIDEBAR_MIN = 180;
+const SIDEBAR_MAX = 900;
+
+function applySidebarWidth(w){
+  document.querySelectorAll("#files").forEach((p) => { p.style.width = w + "px"; });
+}
+
+function initSidebarResize(){
+  const saved = parseInt(localStorage.getItem(SIDEBAR_WIDTH_KEY), 10);
+  if (saved >= SIDEBAR_MIN && saved <= SIDEBAR_MAX) applySidebarWidth(saved);
+
+  let panel = null;
+  let startX = 0;
+  let startW = 0;
+  document.querySelectorAll(".side-resizer").forEach((h) => {
+    h.addEventListener("pointerdown", (e) => {
+      panel = h.parentElement;
+      startX = e.clientX;
+      startW = panel.getBoundingClientRect().width;
+      h.classList.add("active");
+      h.setPointerCapture(e.pointerId);
+      document.body.style.userSelect = "none";
+      e.preventDefault();
+    });
+    h.addEventListener("pointermove", (e) => {
+      if (!panel) return;
+      // The panel sits on the right edge: it grows to the left, so
+      // dragging right shrinks it.
+      const w = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, startW - (e.clientX - startX)));
+      panel.style.width = w + "px";
+    });
+    const stop = () => {
+      if (!panel) return;
+      localStorage.setItem(SIDEBAR_WIDTH_KEY, String(Math.round(panel.getBoundingClientRect().width)));
+      panel = null;
+      h.classList.remove("active");
+      document.body.style.userSelect = "";
+    };
+    h.addEventListener("pointerup", stop);
+    h.addEventListener("pointercancel", stop);
+  });
+}
+
+// --- wiring -----------------------------------------------------------------
+sendBtn.addEventListener("click", send);
+inputEl.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey){ e.preventDefault(); send(); }
+});
+inputEl.addEventListener("input", () => {
+  inputEl.style.height = "auto";
+  inputEl.style.height = Math.min(inputEl.scrollHeight, 160) + "px";
+});
+
+$("btn-new").addEventListener("click", newChat);
+// The Sessions entry expands and collapses its sub-list; the entry wears
+// the active red while the list is open, the chevron turns with it.
+$("btn-sessions").addEventListener("click", () => {
+  const l = $("nav-sessions");
+  l.classList.toggle("hidden");
+  const open = !l.classList.contains("hidden");
+  $("btn-sessions").classList.toggle("active", open);
+  $("btn-sessions").setAttribute("aria-expanded", String(open));
+  $("btn-sessions").title = open ? "Collapse the conversation list" : "Expand the conversation list";
+});
+$("btn-refresh-sessions").addEventListener("click", loadSessions);
+
+$("btn-new-folder").addEventListener("click", newFolder);
+$("btn-refresh-files").addEventListener("click", loadFiles);
+
+$("btn-upload").addEventListener("click", () => $("file-input").click());
+$("file-input").addEventListener("change", (e) => uploadFiles(e.target.files));
+
+// The folder's Upload… item feeds its own picker: the files land in the
+// folder the menu opened from, not the workspace root. The target rides in
+// a module variable because the change event carries no context of its own.
+let dirUploadTarget = "";
+function pickUploadInto(dirPath){
+  dirUploadTarget = dirPath;
+  $("dir-file-input").click();
+}
+$("dir-file-input").addEventListener("change", (e) => {
+  const dir = dirUploadTarget;
+  dirUploadTarget = "";
+  uploadFiles(e.target.files, dir);
+});
+
+// The footer button persists the advanced fields and closes.
+$("btn-save-settings").addEventListener("click", () => {
+  localStorage.setItem("ca_token", $("token-input").value.trim());
+  const prevUser = getUser();
+  localStorage.setItem("ca_user", $("user-input").value.trim() || "default");
+  // Workspace and conversation list belong to the user: switching identity
+  // leaves the old session behind and refreshes both listings.
+  if (getUser() !== prevUser){
+    newChat();
+    loadSessions();
+  }
+  closeSettings();
+});
+
+document.querySelectorAll(".chip").forEach((chip) => {
+  chip.addEventListener("click", () => {
+    inputEl.value = chip.dataset.prompt;
+    send();
+  });
+});
+
+initSidebarResize();
+initFilesDropZone();
+initFileDnd();
+updateSendButton();
+inputEl.focus();
+// Boot learns the auth mode first, then loads the listings for the user.
+initAuth().then(() => {
+  // The workspace panel and the conversation sub-list are on screen at
+  // all times: load both for the user of this browser.
+  loadSessions();
+  loadFiles();
+  resumeLastSession();
+});
+</script>
+</body>
+</html>

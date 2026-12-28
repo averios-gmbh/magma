@@ -1,0 +1,222 @@
+// Package rest exposes the magma's HTTP API: a chat turn, a streaming
+// turn, and the conversation listing and transcript. It is deliberately small
+// and generic — there is no domain data, only the agent and its workspace.
+package rest
+
+import (
+	"context"
+	"errors"
+	"iter"
+	"net/http"
+	"strings"
+	"time"
+
+	agent "github.com/averios-gmbh/magma/pkg/agent"
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"google.golang.org/adk/session"
+)
+
+// Runner is the slice of the agent harness the API uses. *agent.Harness
+// satisfies it; a test can supply a fake.
+type Runner interface {
+	// RunEvents yields every event of the turn; the API folds the final text
+	// and the turn metrics from it.
+	RunEvents(ctx context.Context, userID, sessionID, prompt string) iter.Seq2[*session.Event, error]
+	// Sessions lists the conversations of a user, most recent first.
+	Sessions(ctx context.Context, userID string) ([]agent.SessionSummary, error)
+	// Transcript returns every entry of a conversation up to a point, tool
+	// calls and results included.
+	Transcript(ctx context.Context, userID, sessionID, until string) ([]agent.Message, error)
+	// Delete removes a conversation.
+	Delete(ctx context.Context, userID, sessionID string) error
+}
+
+// DefaultUser is the identity a conversation is keyed by when the caller names
+// none. The baseline service has no sign-in, so a request without a user_id
+// shares this workspace and conversation space.
+const DefaultUser = "default"
+
+// chatRequest is the body of a chat turn.
+type chatRequest struct {
+	// Message is the user's turn.
+	Message string `json:"message"`
+	// SessionID continues a conversation. Empty starts a new one.
+	SessionID string `json:"session_id"`
+	// UserID keys the conversation and the workspace. Empty means DefaultUser.
+	UserID string `json:"user_id"`
+}
+
+// chatResponse is the agent's answer with the usage and timing of the turn.
+type chatResponse struct {
+	Reply     string          `json:"reply"`
+	SessionID string          `json:"session_id"`
+	Metrics   metricsResponse `json:"metrics"`
+}
+
+// sessionsResponse lists the conversations of a user.
+type sessionsResponse struct {
+	Sessions []agent.SessionSummary `json:"sessions"`
+}
+
+// transcriptResponse is the transcript of a conversation.
+type transcriptResponse struct {
+	SessionID string          `json:"session_id"`
+	Messages  []agent.Message `json:"messages"`
+}
+
+// RegisterChat registers the agent endpoints on the api group:
+//
+//	POST   /chat                a turn, the reply and the turn metrics in the body
+//	POST   /chat/stream         a turn, streamed as server-sent events
+//	GET    /sessions            the conversations of the user
+//	GET    /chat/:session       the transcript (?,until= a point)
+//	DELETE /chat/:session       remove a conversation
+//
+// turnTimeout bounds one turn even when a model call or a tool hangs.
+func RegisterChat(group *gin.RouterGroup, runner Runner, turnTimeout time.Duration) {
+	if turnTimeout <= 0 {
+		turnTimeout = 600 * time.Second
+	}
+	group.POST("/chat", handleChat(runner, turnTimeout))
+	group.POST("/chat/stream", handleStream(runner, turnTimeout))
+	group.GET("/sessions", handleSessions(runner))
+	group.GET("/chat/:session", handleTranscript(runner))
+	group.DELETE("/chat/:session", handleDelete(runner))
+}
+
+// handleChat runs one turn and answers with the final text.
+func handleChat(runner Runner, turnTimeout time.Duration) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var req chatRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			abort(c, http.StatusBadRequest, err.Error())
+			return
+		}
+		message := strings.TrimSpace(req.Message)
+		if message == "" {
+			abort(c, http.StatusBadRequest, "message is required")
+			return
+		}
+
+		userID := resolveUser(req.UserID)
+		sessionID := strings.TrimSpace(req.SessionID)
+		if sessionID == "" {
+			sessionID = uuid.NewString()
+		}
+
+		ctx, cancel := context.WithTimeout(c.Request.Context(), turnTimeout)
+		defer cancel()
+
+		// Fold the reply and the turn metrics from the event stream, so the
+		// non-streaming endpoint reports usage like the streaming one.
+		metrics := newTurnMetrics()
+		var reply strings.Builder
+		var turnErr error
+		for event, err := range runner.RunEvents(ctx, userID, sessionID, message) {
+			if err != nil {
+				turnErr = err
+				break
+			}
+			metrics.observe(event)
+			if event == nil || event.Content == nil || !event.IsFinalResponse() {
+				continue
+			}
+			for _, part := range event.Content.Parts {
+				if part != nil {
+					reply.WriteString(part.Text)
+				}
+			}
+		}
+		if turnErr != nil {
+			reportTurnError(c, turnErr)
+			return
+		}
+		summary := metrics.response(time.Now())
+		metrics.logTurn(sessionID, summary)
+		c.JSON(http.StatusOK, chatResponse{Reply: reply.String(), SessionID: sessionID, Metrics: summary})
+	}
+}
+
+// handleSessions lists the conversations of the user, so a client can pick one.
+func handleSessions(runner Runner) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		userID := resolveUser(c.Query("user_id"))
+		sessions, err := runner.Sessions(c.Request.Context(), userID)
+		if err != nil {
+			abort(c, http.StatusBadGateway, err.Error())
+			return
+		}
+		c.JSON(http.StatusOK, sessionsResponse{Sessions: sessions})
+	}
+}
+
+// handleTranscript returns the transcript of a conversation. The `until` query
+// names an event id, so a client can read the thread as it stood at that point.
+// A conversation the service does not know answers with an empty list.
+func handleTranscript(runner Runner) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		sessionID := c.Param("session")
+		if sessionID == "" {
+			abort(c, http.StatusBadRequest, "session_id is required")
+			return
+		}
+		userID := resolveUser(c.Query("user_id"))
+
+		messages, err := runner.Transcript(c.Request.Context(), userID, sessionID, c.Query("until"))
+		if err != nil {
+			if errors.Is(err, session.ErrNotFound) {
+				c.JSON(http.StatusOK, transcriptResponse{SessionID: sessionID, Messages: []agent.Message{}})
+				return
+			}
+			abort(c, http.StatusBadGateway, err.Error())
+			return
+		}
+		c.JSON(http.StatusOK, transcriptResponse{SessionID: sessionID, Messages: messages})
+	}
+}
+
+// handleDelete removes a conversation.
+func handleDelete(runner Runner) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		sessionID := c.Param("session")
+		if sessionID == "" {
+			abort(c, http.StatusBadRequest, "session_id is required")
+			return
+		}
+		userID := resolveUser(c.Query("user_id"))
+
+		if err := runner.Delete(c.Request.Context(), userID, sessionID); err != nil {
+			if errors.Is(err, session.ErrNotFound) {
+				c.Status(http.StatusNoContent)
+				return
+			}
+			abort(c, http.StatusBadGateway, err.Error())
+			return
+		}
+		c.Status(http.StatusNoContent)
+	}
+}
+
+// resolveUser trims an explicit user id, falling back to the default.
+func resolveUser(explicit string) string {
+	if value := strings.TrimSpace(explicit); value != "" {
+		return value
+	}
+	return DefaultUser
+}
+
+// reportTurnError maps a turn error to a status: a deadline is a gateway
+// timeout, anything else a bad gateway.
+func reportTurnError(c *gin.Context, err error) {
+	if errors.Is(err, context.DeadlineExceeded) {
+		abort(c, http.StatusGatewayTimeout, "the agent took too long to answer")
+		return
+	}
+	abort(c, http.StatusBadGateway, err.Error())
+}
+
+// abort writes a JSON error and stops the chain.
+func abort(c *gin.Context, status int, message string) {
+	c.AbortWithStatusJSON(status, gin.H{"error": message})
+}

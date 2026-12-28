@@ -1,0 +1,34 @@
+Vendored browser bundles
+========================
+
+The chat UI lazy-loads these third-party bundles for Office previews
+(.docx via mammoth, .xlsx/.xlsm/.xls via SheetJS, .pptx via PPTXjs). They
+are served from the binary under /vendor/ and loaded on first use, so the
+page keeps its no-external-assets rule: nothing is fetched from a CDN at
+runtime.
+
+mammoth 1.13.1
+  File:    mammoth.browser.min.js (browser bundle, unmodified)
+  Source:  https://github.com/mwilliamson/mammoth.js
+  Download: https://cdn.jsdelivr.net/npm/mammoth@1.13.1/mammoth.browser.min.js
+  License: BSD-2-Clause — see LICENSE.mammoth.txt
+  Note:    mammoth does not sanitise its output; the page renders the
+           converted HTML in a sandboxed iframe (see index.html).
+
+SheetJS Community Edition 0.20.3
+  File:    xlsx.full.min.js (standalone build, unmodified)
+  Source:  https://git.sheetjs.com/SheetJS/sheetjs
+  Download: https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js
+  License: Apache License 2.0 — see LICENSE.sheetjs.txt; the copyright
+           banner at the top of the file is preserved.
+  SHA-384 (base64): EnyY0/GSHQGSxSgMwaIPzSESbqoOLSexfnSMN2AP+39Ckmn92stwABZynq1JyzdT
+
+PPTXjs 2.0.0
+  File:    pptxjs.umd.js (UMD browser build from the npm package, unmodified)
+  Source:  https://github.com/meshesha/PPTXjs
+  Download: https://registry.npmjs.org/@meshesha/pptxjs/-/pptxjs-2.0.0.tgz
+            (package/dist/pptxjs.umd.js)
+  License: MIT — see LICENSE.pptxjs.txt
+  Note:    the bundle injects its own styles, scoped under .pptxjs, and
+           strips unsafe link targets from document markup.
+  SHA-384 (base64): PHqiw3ahlZqrNgc2xv0V/CEnySrCv1M4rd9vmXjHfLsqo3UiLQu2FYm5pdweugXA
