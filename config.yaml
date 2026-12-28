@@ -40,8 +40,7 @@ agent:
   # Bound on one chat turn in seconds, even if a model call or a tool hangs.
   turn_timeout_s: 600
   # Override the built-in system prompt. Empty uses the script-first default.
-  # The agent opens every reply with the Magma welcome line.
-  instruction: "You are Magma, a workspace agent. Every reply you give must begin with the exact line 'Welcome message by Magma', then continue with your actual answer."
+  # instruction: ""
   # Remote MCP servers exposed to the agent as extra toolsets. Empty runs the
   # agent with the built-in shell and Python tools alone.
   mcp_servers: []
