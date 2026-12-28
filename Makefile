@@ -54,6 +54,15 @@ smoke: build-cli ## Run the smoke checks that need no docker (jail + runner)
 # the committed config.
 SESSIONS_ENV=$(if $(SESSIONS_MONGO_URI),-e SESSIONS_MONGO_URI="$(SESSIONS_MONGO_URI)")
 
+# The model endpoint lives outside the container (localhost inside it is the
+# service itself), so the run targets point the agent at the docker host by
+# default — the same value the compose stack uses. Override from the shell:
+#   AGENT_BASE_URL="http://localhost:11434/v1" make docker-run
+AGENT_BASE_URL ?= http://host.docker.internal:8080/v1
+# host.docker.internal does not resolve on plain Linux without the gateway
+# mapping; the compose file adds the same entry.
+DOCKER_HOST_GATEWAY=--add-host=host.docker.internal:host-gateway
+
 docker-build: ## Build the docker image
 	docker build \
 		-f $(LOCAL_DOCKERFILE) \
@@ -63,6 +72,8 @@ docker-run: ## Run the image in the foreground with a workspace volume
 	docker run --rm -it \
 		-p $(LOCAL_WEB_PORT):$(CONTAINER_WEB_PORT) \
 		-v $(WORKSPACE_VOLUME):/workspace \
+		$(DOCKER_HOST_GATEWAY) \
+		-e AGENT_BASE_URL="$(AGENT_BASE_URL)" \
 		$(SESSIONS_ENV) \
 		$(DOCKER_IMAGE_NAME):latest
 
@@ -71,6 +82,8 @@ docker-run-daemon: ## Run the image as a named, restarting container
 	docker run -d --name $(DOCKER_CONTAINER_NAME) --restart always \
 		-p $(LOCAL_WEB_PORT):$(CONTAINER_WEB_PORT) \
 		-v $(WORKSPACE_VOLUME):/workspace \
+		$(DOCKER_HOST_GATEWAY) \
+		-e AGENT_BASE_URL="$(AGENT_BASE_URL)" \
 		$(SESSIONS_ENV) \
 		$(DOCKER_IMAGE_NAME):latest
 
