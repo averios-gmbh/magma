@@ -104,11 +104,27 @@
   .nav-mini:hover{background:rgba(255,255,255,.07);color:#fff}
   .nav-chevron{transition:transform .15s}
   .nav-item.active .nav-chevron{transform:rotate(90deg)}
+  .nav-foot{flex:0 0 auto;border-top:1px solid rgba(255,255,255,.1);padding:12px}
+  .nav-user{display:flex;align-items:center;gap:12px;padding:8px;border-radius:6px}
+  .nav-avatar{
+    width:32px;height:32px;flex:0 0 auto;border-radius:50%;background:var(--copper);
+    color:#fff;font-size:11px;font-weight:700;
+    display:flex;align-items:center;justify-content:center;
+  }
+  .nav-user-text{flex:1;min-width:0}
+  .u-name{
+    display:block;font-size:14px;font-weight:500;line-height:1.3;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  }
+  .u-sub{
+    display:block;font-size:11px;line-height:1.3;color:rgba(255,255,255,.45);
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  }
   /* narrow screens: the navigation shrinks to its icons */
   @media (max-width:860px){
     #nav{width:64px}
     .nav-brand{padding:0 14px}
-    .nav-brand-text,.nav-section,.nav-item span{display:none}
+    .nav-brand-text,.nav-section,.nav-item span,.nav-foot{display:none}
     .nav-item{justify-content:center;padding:10px}
   }
 
@@ -523,6 +539,15 @@
           <ul id="nav-sessions" class="nav-sessions"></ul>
         </div>
       </nav>
+      <div class="nav-foot hidden" id="nav-foot">
+        <div class="nav-user">
+          <span class="nav-avatar" id="nav-avatar" aria-hidden="true"></span>
+          <span class="nav-user-text">
+            <span class="u-name" id="nav-user-name"></span>
+            <span class="u-sub" id="nav-user-sub"></span>
+          </span>
+        </div>
+      </div>
     </aside>
 
     <div id="main-col">
@@ -532,6 +557,10 @@
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         </button>
         <button class="btn icon" id="btn-theme" type="button" title="Toggle theme" aria-label="Toggle theme"></button>
+        <button class="btn soft hidden" id="btn-signin" type="button" title="Sign in with Kratos">Sign in</button>
+        <button class="btn icon hidden" id="btn-signout" type="button" title="Sign out of Kratos" aria-label="Sign out of Kratos">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>
+        </button>
       </header>
 
   <div id="content">
@@ -725,10 +754,49 @@ const emptyEl = $("empty");
 
 function getToken(){ return localStorage.getItem("ca_token") || ""; }
 
-// Whether the service requires a bearer token, as it reports at /auth/config.
-const AUTH = { static_token: false };
+// The auth mode the service reports at /auth/config. With the kratos mode
+// the session cookie auths the API and the signed-in identity owns the
+// workspace; with the open and bearer modes the static token (and the user
+// field) work as before. identity is the /me payload once the session is
+// confirmed.
+const AUTH = { provider: "", kratos_url: "", login_url: "", static_token: false, identity: null };
+// isKratos is the session-cookie sign-in mode; the open and bearer modes
+// have no sign-in to drive.
+function isKratos(){ return AUTH.provider === "kratos"; }
 function getUser(){
+  if (isKratos()) return (AUTH.identity && AUTH.identity.id) || "";
   return localStorage.getItem("ca_user") || "default";
+}
+
+// identityName is the name the header shows for the signed-in identity:
+// the first name when the traits carry one, else the email's first segment,
+// else the username, else the id.
+function identityName(idn){
+  if (!idn) return "";
+  const t = idn.traits || {};
+  let first = "";
+  if (typeof t.given_name === "string") first = t.given_name;
+  else if (typeof t.first_name === "string") first = t.first_name;
+  else if (t.name && typeof t.name === "object"){
+    if (typeof t.name.first === "string") first = t.name.first;
+    else if (typeof t.name.given === "string") first = t.name.given;
+  } else if (typeof t.name === "string"){
+    first = t.name.trim().split(/\s+/)[0] || "";
+  }
+  if (first) return first;
+  if (typeof t.email === "string"){
+    const seg = t.email.split("@")[0].split(/[._-]+/)[0];
+    if (seg) return seg.charAt(0).toUpperCase() + seg.slice(1);
+  }
+  if (typeof t.username === "string" && t.username.trim()) return t.username.trim();
+  return idn.id;
+}
+
+// initials are the avatar letters of the signed-in name — the first letter
+// of the first two words.
+function initials(name){
+  return String(name || "").split(/\s+/).filter(Boolean).slice(0, 2)
+    .map((w) => w.charAt(0).toUpperCase()).join("");
 }
 
 // The last session this browser used, remembered next to the token and the
@@ -749,21 +817,178 @@ function authHeaders(extra){
 }
 
 // --- auth --------------------------------------------------------------------
-// The service reports at /auth/config whether it requires a bearer token;
-// the page sends the token it carries on every call. A static token or an
-// open API — there is no sign-in to drive.
+// The service reports its auth mode at /auth/config. With the kratos mode
+// the API group runs behind the session cookie: the page checks /me at boot
+// and on focus, routes a signed-out browser to the login page as it loads,
+// and mints the data tokens the sandboxed document tabs authenticate with.
+// With the open or bearer mode every call works exactly as before — the
+// static token or an open API.
+
+let dataToken = ""; // the tab credential, refreshed whenever a session confirms
 
 async function initAuth(){
   try {
     const resp = await fetch(API + "/auth/config");
     if (resp.ok){
       const cfg = await resp.json();
+      AUTH.provider = String(cfg.provider || "");
+      AUTH.kratos_url = String(cfg.kratos_url || "").replace(/\/+$/, "");
       AUTH.static_token = !!cfg.static_token;
+      AUTH.login_url = String(cfg.login_url || "").replace(/\/+$/, "");
     }
   } catch (e){
-    // A service without the endpoint runs the open mode.
+    // A service without the endpoint runs the open mode, as before.
+  }
+  if (!isKratos()) return;
+  // The navigation footer belongs to the identity — the kratos mode has
+  // one. The settings dialog reads the auth mode when it opens.
+  $("nav-foot").classList.remove("hidden");
+  await checkSession(true);
+}
+
+// The tab flag that keeps the boot reroute from looping: a tab sent to the
+// login page is not sent again until a session confirms or the tab closes.
+// A return without a session — the cookie not riding to this origin, a
+// sign-in that fell through — would otherwise meet the reroute again and
+// ping-pong between app and login page forever.
+const LOGIN_REDIRECT_KEY = "ca_kratos_redirect";
+
+// checkSession confirms the session through the service's own /me —
+// same-origin, cookie included — and renders the signed-in header or the
+// sign-in prompt. It resolves to the identity or null. At boot (atBoot) a
+// signed-out browser is routed to the login page; the focus re-check only
+// re-renders — a tab the user left on their desk is not bounced.
+async function checkSession(atBoot){
+  try {
+    const resp = await fetch(API + "/me", { headers: authHeaders() });
+    if (resp.status === 401 || resp.status === 403){
+      if (atBoot && !sessionStorage.getItem(LOGIN_REDIRECT_KEY)){
+        sessionStorage.setItem(LOGIN_REDIRECT_KEY, "1");
+        location.href = loginUrl();
+        return null;
+      }
+      setSignedOut();
+      return null;
+    }
+    if (!resp.ok) return null;
+    const me = await resp.json();
+    AUTH.identity = me;
+    setSignedIn(me);
+    sessionStorage.removeItem(LOGIN_REDIRECT_KEY);
+    refreshDataToken();
+    // The login redirect comes back with a flow code in the URL; it is
+    // spent by the time the session confirms, wherever that happens — at
+    // boot or on the focus re-check — so drop it to keep the address clean.
+    if (location.search) history.replaceState(null, "", location.pathname);
+    return me;
+  } catch (e){
+    return null; // the service is unreachable; leave the header as it is
   }
 }
+
+function setSignedIn(me){
+  const nm = identityName(me);
+  $("btn-signout").classList.remove("hidden");
+  $("btn-signin").classList.add("hidden");
+  // The navigation footer carries the identity: the avatar, the name.
+  $("nav-avatar").textContent = initials(nm) || "?";
+  $("nav-user-name").textContent = nm;
+  $("nav-user-sub").textContent = "Signed in via Kratos";
+  $("nav-foot").classList.remove("hidden");
+}
+
+function setSignedOut(){
+  AUTH.identity = null;
+  dataToken = "";
+  $("btn-signout").classList.add("hidden");
+  if (isKratos()){
+    $("btn-signin").classList.remove("hidden");
+    $("nav-avatar").textContent = "–";
+    $("nav-user-name").textContent = "Not signed in";
+    $("nav-user-sub").textContent = "Sign in to open the workspace";
+    $("nav-foot").classList.remove("hidden");
+  }
+}
+
+// loginUrl is where an unauthenticated browser goes to sign in. The
+// deployment's own login page wins when one is configured — it drives the
+// Kratos flow itself and returns the user here — and otherwise the raw
+// Kratos flow endpoint, which redirects back once the session cookie is
+// set. Either way the app URL rides along as return_to.
+function loginUrl(){
+  const base = AUTH.login_url || (AUTH.kratos_url + "/self-service/login/browser");
+  return base + (base.indexOf("?") >= 0 ? "&" : "?") + "return_to=" +
+    encodeURIComponent(location.origin + location.pathname);
+}
+
+// signIn sends the browser to the Kratos login page — but only for the
+// signed out: the login page must not meet a user who is logged in already.
+// The session is re-checked through the service first (a sign-in in another
+// tab can land between the prompt showing and the click), and a valid
+// session just confirms the header instead of bouncing through Kratos,
+// which would redirect straight back.
+async function signIn(){
+  if (!AUTH.kratos_url){ toast("The service reports Kratos auth but no Kratos URL", true); return; }
+  try {
+    const resp = await fetch(API + "/me", { headers: authHeaders() });
+    if (resp.ok){
+      const me = await resp.json();
+      AUTH.identity = me;
+      setSignedIn(me);
+      refreshDataToken();
+      loadSessions(); // the identity owns the conversations and the workspace
+      loadFiles();
+      toast("You are signed in already");
+      return;
+    }
+  } catch (e){ /* the service is unreachable: let the login page judge */ }
+  // The same tab flag the boot reroute reads: coming back without a
+  // session renders the app with the button instead of rerouting again.
+  sessionStorage.setItem(LOGIN_REDIRECT_KEY, "1");
+  location.href = loginUrl();
+}
+
+// signOut runs Kratos' browser logout, the flow the SDK drives: the flow
+// endpoint mints a one-time logout URL, and the browser navigates to it.
+// Kratos invalidates the session, clears the cookie on the response and
+// redirects back to the app, which reloads signed out. The URL is a GET —
+// posting the token back as a form would carry the CSRF cookie without a
+// matching token, and Kratos rejects that as a CSRF violation. When the
+// cross-origin flow fetch fails — a network error, or CORS refusing the
+// call — the browser falls back to the service's own logout endpoint, which
+// drives the same flow server-side and clears the cookie on the way back.
+async function signOut(){
+  const returnTo = location.origin + location.pathname;
+  let flow = null;
+  try {
+    const resp = await fetch(
+      AUTH.kratos_url + "/self-service/logout/browser?return_to=" + encodeURIComponent(returnTo),
+      { credentials: "include", headers: { Accept: "application/json" } });
+    if (resp.ok) flow = await resp.json();
+  } catch (e){ /* fall through to the service endpoint */ }
+  if (flow && flow.logout_url){
+    location.href = flow.logout_url;
+    return;
+  }
+  location.href = API + "/auth/logout?return_to=" + encodeURIComponent(returnTo);
+}
+
+// refreshDataToken mints the credential the document tabs use. A sandboxed
+// document runs with an opaque origin, so its fetches carry no cookie: the
+// page mints a token bound to the signed-in identity and puts it in the tab
+// URL, where the document passes it as ?token=.
+async function refreshDataToken(){
+  if (!isKratos() || !AUTH.identity) return;
+  try {
+    const resp = await fetch(API + "/auth/data-token", { method: "POST", headers: authHeaders() });
+    if (!resp.ok) return;
+    const j = await resp.json();
+    if (j && j.token) dataToken = j.token;
+  } catch (e){ /* the tab opens without one; the service reports the rest */ }
+}
+
+$("btn-signin").addEventListener("click", signIn);
+$("btn-signout").addEventListener("click", signOut);
 
 
 // --- theme -------------------------------------------------------------------
@@ -795,14 +1020,45 @@ applyTheme();
 
 // --- settings dialog ----------------------------------------------------------
 // The gear opens a dialog instead of the old strip of fields: three sections,
-// each saying what it holds. Account shows who you are; Appearance picks the
-// theme the moment you choose it; and the advanced fields carry the token and
-// the user id.
+// each saying what it holds. Account shows who you are signed in as and carries
+// the sign-in/out buttons that apply; Appearance picks the theme the moment you
+// choose it; and the advanced fields — the token and the user id — show only
+// while sign-in is off, because with Kratos the identity owns the workspace and
+// there is nothing there to configure.
 function renderSettingsAccount(){
   const box = $("settings-account");
-  box.innerHTML =
-    '<div class="settings-note" style="margin:0">You are using this workspace as <b>' +
-    escapeHtml(getUser()) + "</b>.</div>";
+  if (isKratos()){
+    if (AUTH.identity){
+      const nm = identityName(AUTH.identity);
+      const t = AUTH.identity.traits || {};
+      const email = typeof t.email === "string" ? t.email : "";
+      box.innerHTML =
+        '<div class="settings-user-row">' +
+        '<span class="nav-avatar">' + escapeHtml(initials(nm) || "?") + "</span>" +
+        '<span class="settings-user-text">' +
+        '<span class="su-name">' + escapeHtml(nm) + "</span>" +
+        '<span class="su-sub">' + escapeHtml(email || "Signed in via Kratos") + "</span>" +
+        "</span>" +
+        '<button class="btn" id="settings-signout" type="button">Sign out</button>' +
+        "</div>";
+      $("settings-signout").addEventListener("click", signOut);
+    } else {
+      box.innerHTML =
+        '<div class="settings-user-row">' +
+        '<span class="nav-avatar">–</span>' +
+        '<span class="settings-user-text">' +
+        '<span class="su-name">Not signed in</span>' +
+        '<span class="su-sub">Sign in to open your workspace.</span>' +
+        "</span>" +
+        '<button class="btn primary" id="settings-signin" type="button">Sign in</button>' +
+        "</div>";
+      $("settings-signin").addEventListener("click", signIn);
+    }
+  } else {
+    box.innerHTML =
+      '<div class="settings-note" style="margin:0">You are using this workspace as <b>' +
+      escapeHtml(getUser()) + "</b>.</div>";
+  }
 }
 
 function updateThemeButtons(){
@@ -815,6 +1071,10 @@ function updateThemeButtons(){
 function openSettings(){
   renderSettingsAccount();
   updateThemeButtons();
+  // The advanced fields belong to the static modes; with Kratos sign-in the
+  // identity owns the workspace and there is nothing to configure there.
+  $("settings-advanced").classList.toggle("hidden", isKratos());
+  $("btn-save-settings").textContent = isKratos() ? "Done" : "Save";
   $("token-input").value = getToken();
   $("user-input").value = getUser();
   $("settings-modal").classList.remove("hidden");
@@ -2508,14 +2768,19 @@ function openableKind(path){
 // openInTab shows the file in a dedicated browser tab through the view
 // endpoint, which serves it inline — HTML sandboxed by CSP, so scripts in an
 // untrusted file can never reach this page or its token. window.open cannot
-// send an Authorization header, so the tab URL carries the static token as a
-// query parameter when one is set. The owner argument reaches into another
-// user's workspace — the tab carries ?owner= and the server checks the grant.
+// send an Authorization header, so the tab URL carries the credential as a
+// query parameter: the static token when one is set, or — under Kratos — a
+// data token minted for the signed-in identity. (The view endpoint also
+// accepts the session cookie, which a top-level navigation from the app
+// carries, so the tab opens even before a data token exists.) The owner
+// argument reaches into another user's workspace — the tab carries ?owner=
+// and the server checks the grant.
 function openInTab(path, owner){
   let q = ownerQuery(owner, "&path=" + encodeURIComponent(path));
-  const t = getToken();
+  const t = getToken() || dataToken;
   if (t) q += "&token=" + encodeURIComponent(t);
   window.open(API + "/files/view" + q, "_blank");
+  if (isKratos() && !t) refreshDataToken();
 }
 
 // Minimal CSV parser: quoted fields, "" escapes, comma separator, \n / \r\n
@@ -3013,16 +3278,20 @@ $("dir-file-input").addEventListener("change", (e) => {
   uploadFiles(e.target.files, dir);
 });
 
-// The footer button persists the advanced fields and closes.
+// The footer button persists the advanced fields and closes. With Kratos
+// sign-in the advanced fields are hidden and the identity owns the workspace,
+// so there is nothing to persist — the button just closes.
 $("btn-save-settings").addEventListener("click", () => {
-  localStorage.setItem("ca_token", $("token-input").value.trim());
-  const prevUser = getUser();
-  localStorage.setItem("ca_user", $("user-input").value.trim() || "default");
-  // Workspace and conversation list belong to the user: switching identity
-  // leaves the old session behind and refreshes both listings.
-  if (getUser() !== prevUser){
-    newChat();
-    loadSessions();
+  if (!isKratos()){
+    localStorage.setItem("ca_token", $("token-input").value.trim());
+    const prevUser = getUser();
+    localStorage.setItem("ca_user", $("user-input").value.trim() || "default");
+    // Workspace and conversation list belong to the user: switching identity
+    // leaves the old session behind and refreshes both listings.
+    if (getUser() !== prevUser){
+      newChat();
+      loadSessions();
+    }
   }
   closeSettings();
 });
@@ -3039,13 +3308,24 @@ initFilesDropZone();
 initFileDnd();
 updateSendButton();
 inputEl.focus();
-// Boot learns the auth mode first, then loads the listings for the user.
+// Boot learns the auth mode first. In the kratos mode the transcript resumes
+// only once the session confirmed — a signed-out page would only render
+// errors — and the login redirect reloads the page once the user is back
+// signed in.
 initAuth().then(() => {
+  if (isKratos() && !AUTH.identity) return;
   // The workspace panel and the conversation sub-list are on screen at
-  // all times: load both for the user of this browser.
+  // all times: load both for the user the boot confirmed — the static
+  // default or the signed-in identity. A signed-out kratos browser is
+  // routed to the login page instead; the listings load when the session
+  // confirms on the way back.
   loadSessions();
   loadFiles();
   resumeLastSession();
+});
+// A session that expires while the tab sleeps is caught when it wakes.
+document.addEventListener("visibilitychange", () => {
+  if (isKratos() && document.visibilityState === "visible") checkSession();
 });
 </script>
 </body>
