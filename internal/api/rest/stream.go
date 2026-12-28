@@ -31,7 +31,7 @@ func handleStream(runner Runner, turnTimeout time.Duration) gin.HandlerFunc {
 			return
 		}
 
-		userID := resolveUser(req.UserID)
+		userID := effectiveUser(c, req.UserID)
 		sessionID := strings.TrimSpace(req.SessionID)
 		if sessionID == "" {
 			sessionID = uuid.NewString()

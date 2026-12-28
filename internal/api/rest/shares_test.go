@@ -35,8 +35,8 @@ func newShareRouter(t *testing.T) (*gin.Engine, string, *filemeta.MemoryStore) {
 	RegisterFolders(api, ws, meta)
 	RegisterShares(api, ws, meta)
 	RegisterDataTokens(api, tokens)
-	RegisterFilesView(api, ws, "", tokens, meta)
-	RegisterData(api, ws, FilesConfig{}, "", tokens, meta)
+	RegisterFilesView(api, ws, "", tokens, meta, false, nil)
+	RegisterData(api, ws, FilesConfig{}, "", tokens, meta, false)
 	return g, root, meta
 }
 

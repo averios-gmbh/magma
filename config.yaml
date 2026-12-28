@@ -10,7 +10,8 @@
 #   SANDBOX_MODE, SANDBOX_NET,
 #   FILES_MAX_UPLOAD_BYTES, FILES_MAX_DATA_BYTES, FILES_META_COLLECTION,
 #   SESSIONS_MONGO_URI, SESSIONS_MONGO_DATABASE,
-#   SESSIONS_MONGO_COLLECTION, WEB_ADDRESS, WEB_PORT, AUTH_TOKEN.
+#   SESSIONS_MONGO_COLLECTION, WEB_ADDRESS, WEB_PORT, AUTH_PROVIDER, AUTH_TOKEN,
+#   AUTH_KRATOS_URL, AUTH_KRATOS_LOGIN_URL.
 
 app_name: magma
 log_level: info
@@ -130,7 +131,22 @@ sessions:
   mongo_database: magma
   mongo_collection: sessions
 
-# The optional API auth. Empty token leaves the API open (local use); a
-# deployment sets it and clients send "Authorization: Bearer <token>".
+# The API auth. auth.provider picks the mode: "open" (the local-use default —
+# no credential), "bearer" (a static token on every call) or "kratos" (a
+# browser session cookie validated against a Kratos server, whose identity is
+# the acting user). An empty provider derives from the token: a set
+# auth.token is the bearer mode, an empty one the open mode — the way it was
+# always written.
 auth:
+  provider: ""
+  # The bearer token (bearer mode). It belongs to the bearer provider; the
+  # open and kratos providers refuse a config that sets it beside them.
   token: ""
+  kratos:
+    # The Kratos public API base the session cookie is validated against
+    # (kratos mode), e.g. http://kratos:4433/.
+    url: ""
+    # The deployment's login page — where the chat UI sends an
+    # unauthenticated browser. Empty leaves the raw Kratos flow endpoint as
+    # the destination.
+    login_url: ""

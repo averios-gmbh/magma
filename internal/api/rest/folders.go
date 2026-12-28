@@ -48,10 +48,11 @@ func RegisterFolders(group *gin.RouterGroup, ws *tools.Workspace, meta filemeta.
 }
 
 // userDir resolves the acting user to their workspace — the directory every
-// conversation of that user shares. The user is the user_id query parameter,
-// falling back to the default user, the same resolveUser the chat endpoints
-// use, so a caller without an identity still gets a stable workspace. On
-// failure it aborts the request and reports false.
+// conversation of that user shares. The user is the authenticated identity
+// when the provider recorded one, and otherwise the user_id query parameter
+// falling back to the default user — the same effectiveUser the chat
+// endpoints use — so a caller without an identity still gets a stable
+// workspace. On failure it aborts the request and reports false.
 func userDir(ws *tools.Workspace, c *gin.Context) (userID, dir string, ok bool) {
 	return userDirFor(ws, c, "")
 }
@@ -62,7 +63,7 @@ func userDirFor(ws *tools.Workspace, c *gin.Context, forced string) (userID, dir
 	if forced != "" {
 		userID = forced
 	} else {
-		userID = resolveUser(c.Query("user_id"))
+		userID = effectiveUser(c, c.Query("user_id"))
 	}
 	dir, err := ws.Dir(userID)
 	if err != nil {

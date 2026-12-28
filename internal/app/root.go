@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/averios-gmbh/magma/internal/api/rest"
+	"github.com/averios-gmbh/magma/internal/auth"
 	"github.com/averios-gmbh/magma/internal/cli"
 	"github.com/averios-gmbh/magma/internal/log"
 	"github.com/averios-gmbh/magma/internal/sandbox"
@@ -47,11 +48,33 @@ type Configuration struct {
 	Auth AuthConfig `mapstructure:"auth"`
 }
 
-// AuthConfig is the configuration of the optional API auth.
+// AuthConfig is the configuration of the API auth.
 type AuthConfig struct {
-	// Token, when set, is required as a bearer token on every /api/v1 request.
-	// Empty leaves the API open, which suits a local run.
+	// Provider selects the auth mode: "open" (the local-use default — no
+	// credential), "bearer" (a static token on every call) or "kratos" (a
+	// browser session cookie validated against a Kratos server, whose
+	// identity is the acting user). Empty derives the provider from the
+	// token: a set token is the bearer mode, an empty one the open mode —
+	// the backward-compatible reading of the old auth.token.
+	Provider string `mapstructure:"provider"`
+	// Token, when set, is required as a bearer token on every /api/v1
+	// request — the bearer mode. Empty leaves the API open, which suits a
+	// local run. It belongs to the bearer provider; the open and kratos
+	// providers refuse a config that sets it beside them.
 	Token string `mapstructure:"token"`
+	// Kratos configures the kratos provider.
+	Kratos KratosConfig `mapstructure:"kratos"`
+}
+
+// KratosConfig configures the kratos auth provider.
+type KratosConfig struct {
+	// URL is the Kratos public API base the session cookie is validated
+	// against, e.g. http://kratos:4433/. Required for the kratos provider.
+	URL string `mapstructure:"url"`
+	// LoginURL is the deployment's login page — where the chat UI sends an
+	// unauthenticated browser. Empty leaves the raw Kratos flow endpoint as
+	// the destination.
+	LoginURL string `mapstructure:"login_url"`
 }
 
 // RootCmd is the cli root command; the service hangs its subcommands off
@@ -79,6 +102,16 @@ var ServeCmd = &cobra.Command{
 		if !cfg.Agent.enabled() {
 			log.Warn("magma: no agent model is configured; the chat endpoints " +
 				"will fail until agent.model and agent.base_url are set")
+		}
+
+		// The auth provider decides who a request acts as: open for the
+		// local run, the bearer token when one is configured, or the Kratos
+		// session cookie. It is built before the service starts, so an
+		// invalid auth config fails fast rather than serving turns.
+		provider, err := auth.Build(cfg.Auth.Provider, cfg.Auth.Token,
+			cfg.Auth.Kratos.URL, cfg.Auth.Kratos.LoginURL)
+		if err != nil {
+			return err
 		}
 
 		// The workspace is shared by the agent's code tools and the file
@@ -117,13 +150,14 @@ var ServeCmd = &cobra.Command{
 			return err
 		}
 
-		// The API group runs behind the bearer token when one is configured,
-		// and open when none is — the local run.
+		// The API group runs behind the auth provider: open for the local
+		// run, the bearer token when one is configured, or the Kratos
+		// session cookie.
 		webServer := webserver.New().WithConfig(cfg.Web).WithContext(ctx)
 		webServer.SetGinServer()
 		apiGroup := webServer.GetAPIGroup()
 		apiGroup.Use(gin.Recovery())
-		apiGroup.Use(rest.BearerAuth(cfg.Auth.Token))
+		apiGroup.Use(provider.Middleware())
 		if cfg.LogLevel == "debug" || cfg.LogLevel == "trace" {
 			apiGroup.Use(gin.Logger())
 		}
@@ -143,9 +177,20 @@ var ServeCmd = &cobra.Command{
 		// (header first, then token parameter). See rest.RegisterAuthConfig,
 		// rest.RegisterFilesView and rest.RegisterData.
 		apiRoot := webServer.GetRouter().Group(cfg.Web.ApiPrefix)
-		rest.RegisterAuthConfig(apiRoot, cfg.Auth.Token)
-		rest.RegisterFilesView(apiRoot, workspace, cfg.Auth.Token, dataTokens, fileMeta)
-		rest.RegisterData(apiRoot, workspace, cfg.Files, cfg.Auth.Token, dataTokens, fileMeta)
+		rest.RegisterAuthConfig(apiRoot, provider)
+		// The kratos provider adds the signed-in identity endpoint and the
+		// same-origin logout fallback, and the view endpoint gains the
+		// session cookie as a credential; behind sign-in the view and data
+		// endpoints no longer fall open for tokenless callers.
+		signedIn := provider.Name() == auth.ProviderKratos
+		var sessionUser func(*gin.Context) (string, bool)
+		if kratos, ok := provider.(*auth.Kratos); ok {
+			rest.RegisterMe(apiGroup)
+			rest.RegisterLogoutProxy(apiRoot, kratos)
+			sessionUser = kratos.SessionUser
+		}
+		rest.RegisterFilesView(apiRoot, workspace, cfg.Auth.Token, dataTokens, fileMeta, signedIn, sessionUser)
+		rest.RegisterData(apiRoot, workspace, cfg.Files, cfg.Auth.Token, dataTokens, fileMeta, signedIn)
 
 		// Serve the built-in chat UI at the root so the service can be tested
 		// from a browser. It sits outside the api group, so the page itself is
@@ -270,7 +315,10 @@ func applyEnvOverrides(cfg *Configuration) {
 
 	setString(&cfg.Web.Address, "WEB_ADDRESS")
 	setInt(&cfg.Web.Port, "WEB_PORT")
+	setString(&cfg.Auth.Provider, "AUTH_PROVIDER")
 	setString(&cfg.Auth.Token, "AUTH_TOKEN")
+	setString(&cfg.Auth.Kratos.URL, "AUTH_KRATOS_URL")
+	setString(&cfg.Auth.Kratos.LoginURL, "AUTH_KRATOS_LOGIN_URL")
 }
 
 // buildBackend constructs the tool backend from the configuration. The local

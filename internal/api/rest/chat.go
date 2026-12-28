@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/averios-gmbh/magma/internal/auth"
 	agent "github.com/averios-gmbh/magma/pkg/agent"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -99,7 +100,7 @@ func handleChat(runner Runner, turnTimeout time.Duration) gin.HandlerFunc {
 			return
 		}
 
-		userID := resolveUser(req.UserID)
+		userID := effectiveUser(c, req.UserID)
 		sessionID := strings.TrimSpace(req.SessionID)
 		if sessionID == "" {
 			sessionID = uuid.NewString()
@@ -141,7 +142,7 @@ func handleChat(runner Runner, turnTimeout time.Duration) gin.HandlerFunc {
 // handleSessions lists the conversations of the user, so a client can pick one.
 func handleSessions(runner Runner) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		userID := resolveUser(c.Query("user_id"))
+		userID := effectiveUser(c, c.Query("user_id"))
 		sessions, err := runner.Sessions(c.Request.Context(), userID)
 		if err != nil {
 			abort(c, http.StatusBadGateway, err.Error())
@@ -161,7 +162,7 @@ func handleTranscript(runner Runner) gin.HandlerFunc {
 			abort(c, http.StatusBadRequest, "session_id is required")
 			return
 		}
-		userID := resolveUser(c.Query("user_id"))
+		userID := effectiveUser(c, c.Query("user_id"))
 
 		messages, err := runner.Transcript(c.Request.Context(), userID, sessionID, c.Query("until"))
 		if err != nil {
@@ -184,7 +185,7 @@ func handleDelete(runner Runner) gin.HandlerFunc {
 			abort(c, http.StatusBadRequest, "session_id is required")
 			return
 		}
-		userID := resolveUser(c.Query("user_id"))
+		userID := effectiveUser(c, c.Query("user_id"))
 
 		if err := runner.Delete(c.Request.Context(), userID, sessionID); err != nil {
 			if errors.Is(err, session.ErrNotFound) {
@@ -204,6 +205,19 @@ func resolveUser(explicit string) string {
 		return value
 	}
 	return DefaultUser
+}
+
+// effectiveUser is the user a request acts as: the authenticated identity
+// when the provider's middleware recorded one — the identity keys the
+// workspace then, and an explicit id from the query or body cannot override
+// it — and otherwise the id the caller passed, falling back to the default
+// user like resolveUser. In the open and bearer modes no identity is
+// recorded, so the two agree.
+func effectiveUser(c *gin.Context, explicit string) string {
+	if id := auth.User(c); id != "" {
+		return id
+	}
+	return resolveUser(explicit)
 }
 
 // reportTurnError maps a turn error to a status: a deadline is a gateway

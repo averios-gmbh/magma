@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/averios-gmbh/magma/internal/auth"
 	"github.com/averios-gmbh/magma/internal/tools"
 	"github.com/gin-gonic/gin"
 )
@@ -25,6 +26,77 @@ func TestResolveUser(t *testing.T) {
 	}
 	if got := resolveUser("   "); got != DefaultUser {
 		t.Errorf("resolveUser blank = %q, want %q", got, DefaultUser)
+	}
+}
+
+// TestEffectiveUser covers the user a request acts as under the provider
+// seam: the recorded identity wins, and the explicit id only decides when no
+// identity was recorded — the open and bearer modes record none.
+func TestEffectiveUser(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	// No identity recorded: the explicit id, else the default.
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	if got := effectiveUser(c, "someone"); got != "someone" {
+		t.Errorf("effectiveUser explicit = %q, want someone", got)
+	}
+	if got := effectiveUser(c, ""); got != DefaultUser {
+		t.Errorf("effectiveUser empty = %q, want %q", got, DefaultUser)
+	}
+
+	// An identity recorded (the kratos mode): it wins over any explicit id,
+	// so a caller cannot act as another user.
+	c, _ = gin.CreateTestContext(httptest.NewRecorder())
+	c.Set(auth.UserContext, "id-123")
+	if got := effectiveUser(c, "someone"); got != "id-123" {
+		t.Errorf("effectiveUser with identity = %q, want id-123", got)
+	}
+	if got := effectiveUser(c, ""); got != "id-123" {
+		t.Errorf("effectiveUser with identity, no explicit = %q, want id-123", got)
+	}
+}
+
+// TestTokenAuthSignedIn covers the view and data credential policy behind
+// sign-in: a data token or the session credential authenticates, and a
+// request without one is refused — the endpoints do not fall open the way
+// they do in the open and bearer modes.
+func TestTokenAuthSignedIn(t *testing.T) {
+	tokens := NewDataTokens()
+	tok, err := tokens.Issue("user-1", time.Hour)
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	gin.SetMode(gin.TestMode)
+
+	// A data token works and forces the workspace it was minted for.
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPut, "/?token="+tok, nil)
+	if owner, ok := tokenAuth(c, "", tokens, true, nil); !ok || owner != "user-1" {
+		t.Errorf("data token = %q/%v, want user-1/true", owner, ok)
+	}
+
+	// The session credential — the view endpoint's cookie check —
+	// authenticates as the identity it reports.
+	c, _ = gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	sessionUser := func(*gin.Context) (string, bool) { return "id-9", true }
+	if owner, ok := tokenAuth(c, "", tokens, true, sessionUser); !ok || owner != "id-9" {
+		t.Errorf("session credential = %q/%v, want id-9/true", owner, ok)
+	}
+
+	// Behind sign-in, a request without a credential is refused — not open.
+	c, _ = gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	if owner, ok := tokenAuth(c, "", tokens, true, nil); ok || owner != "" {
+		t.Errorf("tokenless behind sign-in = %q/%v, want \"\"/false", owner, ok)
+	}
+
+	// A session check that fails is refused too.
+	c, _ = gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	failing := func(*gin.Context) (string, bool) { return "", false }
+	if owner, ok := tokenAuth(c, "", tokens, true, failing); ok || owner != "" {
+		t.Errorf("failed session = %q/%v, want \"\"/false", owner, ok)
 	}
 }
 
@@ -76,7 +148,7 @@ func TestDataTokenForcesWorkspace(t *testing.T) {
 	}
 	g := gin.New()
 	// No static token configured: the data token is the only credential.
-	RegisterData(g.Group("/api/v1"), ws, FilesConfig{}, "", tokens, nil)
+	RegisterData(g.Group("/api/v1"), ws, FilesConfig{}, "", tokens, nil, false)
 
 	// A store with the data token and no user_id lands in the owner's
 	// workspace, and the response reports the owner.
@@ -120,7 +192,7 @@ func TestDataTokenForcesWorkspace(t *testing.T) {
 	// credential and is refused — while the data token still works next to
 	// it, and the open-mode router above stays open for tokenless callers.
 	g2 := gin.New()
-	RegisterData(g2.Group("/api/v1"), ws, FilesConfig{}, "sekret", tokens, nil)
+	RegisterData(g2.Group("/api/v1"), ws, FilesConfig{}, "sekret", tokens, nil, false)
 	w = putData(t, g2, "/api/v1/files/data?path=z.json&token=nope", `{}`, nil)
 	if w.Code != http.StatusUnauthorized {
 		t.Errorf("unknown token status = %d, want 401", w.Code)
@@ -183,7 +255,7 @@ func TestAuthConfig(t *testing.T) {
 
 	// Open mode: no token is required.
 	g := gin.New()
-	RegisterAuthConfig(g.Group("/api/v1"), "")
+	RegisterAuthConfig(g.Group("/api/v1"), auth.Open{})
 	w := httptest.NewRecorder()
 	g.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/auth/config", nil))
 	if w.Code != http.StatusOK {
@@ -194,8 +266,12 @@ func TestAuthConfig(t *testing.T) {
 	}
 
 	// A configured token: the endpoint reports the flag and never the value.
+	bearer, err := auth.Build("bearer", "sekret", "", "")
+	if err != nil {
+		t.Fatalf("Build bearer: %v", err)
+	}
 	g = gin.New()
-	RegisterAuthConfig(g.Group("/api/v1"), "sekret")
+	RegisterAuthConfig(g.Group("/api/v1"), bearer)
 	w = httptest.NewRecorder()
 	g.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/auth/config", nil))
 	if w.Code != http.StatusOK {

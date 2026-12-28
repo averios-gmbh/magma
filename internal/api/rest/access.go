@@ -12,10 +12,11 @@ import (
 // accessDir resolves the workspace directory a request may touch, and checks
 // the grant when the request reaches into another user's tree.
 //
-// The acting user is the user_id query parameter — the bearer token or the
-// open API authenticates the request itself; a data token (forcedOwner, the
-// workspace a minted token binds) authenticates as the user it was minted
-// for. The ?owner= query names
+// The acting user is the authenticated identity when the provider recorded
+// one — the kratos mode — and otherwise the user_id query parameter, the
+// bearer token or the open API authenticating the request itself; a data
+// token (forcedOwner, the workspace a minted token binds) authenticates as
+// the user it was minted for. The ?owner= query names
 // the tree to reach into: when it differs from the actor, the actor must hold
 // the perm on the path — an access entry on it or on one of its ancestor
 // directories, see filemeta — and the request then lands in the owner's
@@ -24,7 +25,7 @@ import (
 //
 // On failure it aborts the request and reports false, like userDir.
 func accessDir(ws *tools.Workspace, c *gin.Context, meta filemeta.Store, forcedOwner, rel, perm string) (owner, dir string, ok bool) {
-	actor := resolveUser(c.Query("user_id"))
+	actor := effectiveUser(c, c.Query("user_id"))
 	if forcedOwner != "" {
 		actor = forcedOwner
 	}

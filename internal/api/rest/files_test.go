@@ -543,7 +543,7 @@ func newViewRouter(t *testing.T, token string) (*gin.Engine, string) {
 		t.Fatalf("NewWorkspace: %v", err)
 	}
 	g := gin.New()
-	RegisterFilesView(g.Group("/api/v1"), ws, token, NewDataTokens(), nil)
+	RegisterFilesView(g.Group("/api/v1"), ws, token, NewDataTokens(), nil, false, nil)
 	return g, root
 }
 
@@ -701,7 +701,7 @@ func newDataRouter(t *testing.T, cfg FilesConfig, token string) (*gin.Engine, st
 		t.Fatalf("NewWorkspace: %v", err)
 	}
 	g := gin.New()
-	RegisterData(g.Group("/api/v1"), ws, cfg, token, NewDataTokens(), nil)
+	RegisterData(g.Group("/api/v1"), ws, cfg, token, NewDataTokens(), nil, false)
 	return g, root
 }
 

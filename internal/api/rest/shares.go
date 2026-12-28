@@ -57,7 +57,7 @@ func RegisterShares(group *gin.RouterGroup, ws *tools.Workspace, meta filemeta.S
 // source of the Files panel's "Shared with me" section.
 func handleShared(meta filemeta.Store) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		userID := resolveUser(c.Query("user_id"))
+		userID := effectiveUser(c, c.Query("user_id"))
 		resp := gin.H{"user_id": userID, "meta": meta != nil}
 		shared := []filemeta.SharedEntry{}
 		if meta != nil {
@@ -86,7 +86,7 @@ func handleShareGet(ws *tools.Workspace, meta filemeta.Store) gin.HandlerFunc {
 			abort(c, http.StatusNotImplemented, errNoMetaStore.Error())
 			return
 		}
-		userID := resolveUser(c.Query("user_id"))
+		userID := effectiveUser(c, c.Query("user_id"))
 		rel, ok := sharePath(c)
 		if !ok {
 			return
@@ -120,7 +120,7 @@ func handleSharePut(ws *tools.Workspace, meta filemeta.Store) gin.HandlerFunc {
 			abort(c, http.StatusNotImplemented, errNoMetaStore.Error())
 			return
 		}
-		userID := resolveUser(c.Query("user_id"))
+		userID := effectiveUser(c, c.Query("user_id"))
 		var body shareBody
 		if err := c.ShouldBindJSON(&body); err != nil {
 			abort(c, http.StatusBadRequest, "expected a JSON body with \"path\", \"grantee_type\", \"grantee_id\" and \"perms\"")
@@ -189,7 +189,7 @@ func handleShareDelete(ws *tools.Workspace, meta filemeta.Store) gin.HandlerFunc
 			abort(c, http.StatusNotImplemented, errNoMetaStore.Error())
 			return
 		}
-		userID := resolveUser(c.Query("user_id"))
+		userID := effectiveUser(c, c.Query("user_id"))
 		rel, ok := sharePath(c)
 		if !ok {
 			return

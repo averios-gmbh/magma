@@ -232,7 +232,7 @@ func handleUpload(ws *tools.Workspace, cfg FilesConfig, meta filemeta.Store) gin
 				})
 			}
 			if err := meta.Touch(c.Request.Context(), userID,
-				resolveUser(c.Query("user_id")), entries); err != nil {
+				effectiveUser(c, c.Query("user_id")), entries); err != nil {
 				// The files are stored; a metadata hiccup must not fail
 				// the upload — the next listing syncs the records.
 				log.Errorf(err, "magma files: record the upload in the metadata store")
@@ -258,7 +258,7 @@ func handleUpload(ws *tools.Workspace, cfg FilesConfig, meta filemeta.Store) gin
 // owner's own listing is the sync point.
 func handleList(ws *tools.Workspace, meta filemeta.Store) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		actor := resolveUser(c.Query("user_id"))
+		actor := effectiveUser(c, c.Query("user_id"))
 		if target := strings.TrimSpace(c.Query("owner")); target != "" && target != actor {
 			listShared(c, meta, actor, target)
 			return
@@ -544,14 +544,20 @@ func handleDownload(ws *tools.Workspace, meta filemeta.Store) gin.HandlerFunc {
 
 // RegisterFilesView registers the single view endpoint on a group that must
 // NOT carry the global API auth: a tab opened with window.open cannot send an
-// Authorization header, so the endpoint checks the credentials itself — the
-// static token (header first, then a token query parameter for the tab URL)
-// or a minted data token, which the sandboxed documents carry the same way.
-// An empty static token keeps the endpoint open, like the middleware. The
-// ?owner= query views a file another user shared when the caller holds read
-// access — the data token authenticates, the grant decides (accessDir).
-func RegisterFilesView(group *gin.RouterGroup, ws *tools.Workspace, token string, tokens *DataTokens, meta filemeta.Store) {
-	group.GET("/files/view", handleFileView(ws, token, tokens, meta))
+// Authorization header, so the endpoint checks the credentials itself. Under
+// the kratos provider (signedIn) it also accepts the session cookie — a
+// top-level navigation from the chat page carries it, and the signed-in
+// identity is the owner the request acts as — and it does not fall open: a
+// request without a data token or a valid session is refused. In the open
+// and bearer modes the credential is the static token (header first, then a
+// token query parameter for the tab URL) or a minted data token, which the
+// sandboxed documents carry the same way, and an empty static token keeps the
+// endpoint open, like the middleware. The ?owner= query views a file another
+// user shared when the caller holds read access — the credential
+// authenticates, the grant decides (accessDir). sessionUser is the kratos
+// session check, nil for every other provider.
+func RegisterFilesView(group *gin.RouterGroup, ws *tools.Workspace, token string, tokens *DataTokens, meta filemeta.Store, signedIn bool, sessionUser func(*gin.Context) (string, bool)) {
+	group.GET("/files/view", handleFileView(ws, token, tokens, meta, signedIn, sessionUser))
 }
 
 // handleFileView streams one workspace file for display in a dedicated
@@ -561,9 +567,9 @@ func RegisterFilesView(group *gin.RouterGroup, ws *tools.Workspace, token string
 // iframe gives it. Scripts in an untrusted HTML file can therefore never read
 // the page's token or call the API as the user. Path resolution and guards
 // are the download endpoint's.
-func handleFileView(ws *tools.Workspace, token string, tokens *DataTokens, meta filemeta.Store) gin.HandlerFunc {
+func handleFileView(ws *tools.Workspace, token string, tokens *DataTokens, meta filemeta.Store, signedIn bool, sessionUser func(*gin.Context) (string, bool)) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		forced, authOK := tokenAuth(c, token, tokens)
+		forced, authOK := tokenAuth(c, token, tokens, signedIn, sessionUser)
 		if !authOK {
 			abort(c, http.StatusUnauthorized, "unauthorized")
 			return
@@ -635,27 +641,40 @@ func viewContentType(path string) string {
 	}
 }
 
-// tokenAuth authenticates the endpoints that live outside the bearer-auth
-// group (view, data). Two credentials are accepted:
+// tokenAuth authenticates the endpoints that live outside the auth group
+// (view, data). The credentials, in the order they are checked:
 //
 //   - a minted data token (see DataTokens) as the token query parameter,
 //     which additionally names the user's workspace it may touch. It is
-//     checked first, so it works even when no static token is configured,
-//     and it binds the document to one user's workspace;
-//   - the configured static token, as the Authorization header or — for a
-//     tab opened with window.open, which cannot send headers — as the token
-//     query parameter.
+//     checked first, so it works under every provider, and it binds the
+//     document to one user's workspace;
+//   - under the kratos provider (signedIn), the session cookie — the view
+//     endpoint is handed the check, the data endpoints are not, because a
+//     sandboxed document's fetches run from an opaque origin and carry no
+//     cookie. A request without a credential is refused: behind sign-in the
+//     endpoints do not fall open;
+//   - otherwise the configured static token, as the Authorization header or
+//     — for a tab opened with window.open, which cannot send headers — as the
+//     token query parameter. An empty static token leaves the endpoints open,
+//     like the middleware.
 //
-// The returned owner is the workspace a data token forces; it is empty for
-// the static token, which keeps the caller's user_id parameter. An empty
-// static token leaves the endpoints open, like the middleware.
-func tokenAuth(c *gin.Context, token string, tokens *DataTokens) (owner string, ok bool) {
+// The returned owner is the workspace a data token or a session forces; it is
+// empty for the static token, which keeps the caller's user_id parameter.
+func tokenAuth(c *gin.Context, token string, tokens *DataTokens, signedIn bool, sessionUser func(*gin.Context) (string, bool)) (owner string, ok bool) {
 	token = strings.TrimSpace(token)
 	q := strings.TrimSpace(c.Query("token"))
 	if q != "" {
 		if owner, ok := tokens.Lookup(q); ok {
 			return owner, true
 		}
+	}
+	if signedIn {
+		if sessionUser != nil {
+			if id, ok := sessionUser(c); ok {
+				return id, true
+			}
+		}
+		return "", false
 	}
 	if token == "" {
 		return "", true
@@ -684,15 +703,17 @@ func tokenAuth(c *gin.Context, token string, tokens *DataTokens) (owner string, 
 // collects user input and saves it back into the workspace, where the agent
 // reads it in a later turn. Such a page runs sandboxed with an opaque
 // origin, so only these routes carry Access-Control-Allow-Origin: the
-// credential stays the token, never the origin, and with no token
-// configured the API is open anyway. The token is the static one or a
-// minted data token (see DataTokens) — the latter forces the workspace of
-// the user that signed in and minted it.
-func RegisterData(group *gin.RouterGroup, ws *tools.Workspace, cfg FilesConfig, token string, tokens *DataTokens, meta filemeta.Store) {
+// credential stays the token, never the origin. The token is a minted data
+// token (see DataTokens) — the latter forces the workspace of the user that
+// signed in and minted it — or, in the open and bearer modes, the static
+// one; with no token configured the API is open anyway. Under the kratos
+// provider (signedIn) a data token is the only credential — an opaque-origin
+// fetch carries no session cookie — and a request without one is refused.
+func RegisterData(group *gin.RouterGroup, ws *tools.Workspace, cfg FilesConfig, token string, tokens *DataTokens, meta filemeta.Store, signedIn bool) {
 	cfg = cfg.withDefaults()
 	group.OPTIONS("/files/data", handleDataPreflight())
-	group.PUT("/files/data", handleDataStore(ws, cfg, token, tokens, meta))
-	group.GET("/files/data", handleDataRead(ws, token, tokens, meta))
+	group.PUT("/files/data", handleDataStore(ws, cfg, token, tokens, meta, signedIn))
+	group.GET("/files/data", handleDataRead(ws, token, tokens, meta, signedIn))
 }
 
 // dataCORS opens one data response to the documents that call it. See
@@ -725,10 +746,10 @@ func handleDataPreflight() gin.HandlerFunc {
 // another user's workspace when the caller holds write access — a shared
 // interactive document saves its responses into the owner's tree; the write
 // records the file in the metadata store.
-func handleDataStore(ws *tools.Workspace, cfg FilesConfig, token string, tokens *DataTokens, meta filemeta.Store) gin.HandlerFunc {
+func handleDataStore(ws *tools.Workspace, cfg FilesConfig, token string, tokens *DataTokens, meta filemeta.Store, signedIn bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		dataCORS(c)
-		forced, authOK := tokenAuth(c, token, tokens)
+		forced, authOK := tokenAuth(c, token, tokens, signedIn, nil)
 		if !authOK {
 			abort(c, http.StatusUnauthorized, "unauthorized")
 			return
@@ -786,7 +807,7 @@ func handleDataStore(ws *tools.Workspace, cfg FilesConfig, token string, tokens 
 				Size: size, Mod: time.Now(),
 			}
 			if err := meta.Touch(c.Request.Context(), userID,
-				resolveUser(c.Query("user_id")), []filemeta.Entry{entry}); err != nil {
+				effectiveUser(c, c.Query("user_id")), []filemeta.Entry{entry}); err != nil {
 				// The data is stored; the next listing syncs the record.
 				log.Errorf(err, "magma files: record the stored data in the metadata store")
 			}
@@ -852,10 +873,10 @@ func appendDataLine(abs string, record []byte) (int64, error) {
 // extension so a browser renders JSON instead of offering a download. The
 // ?owner= query reads a file another user shared when the caller holds read
 // access — see accessDir.
-func handleDataRead(ws *tools.Workspace, token string, tokens *DataTokens, meta filemeta.Store) gin.HandlerFunc {
+func handleDataRead(ws *tools.Workspace, token string, tokens *DataTokens, meta filemeta.Store, signedIn bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		dataCORS(c)
-		forced, authOK := tokenAuth(c, token, tokens)
+		forced, authOK := tokenAuth(c, token, tokens, signedIn, nil)
 		if !authOK {
 			abort(c, http.StatusUnauthorized, "unauthorized")
 			return

@@ -24,7 +24,12 @@ func main() {
 			os.Exit(app.RunRunner(os.Args[2:]))
 		}
 	}
-	_ = app.RootCmd.Execute()
+	// A command that fails — an invalid config the service refuses to start
+	// on, a seed that cannot write — exits non-zero, so a supervisor sees the
+	// failure instead of a clean exit. Cobra has already printed the error.
+	if err := app.RootCmd.Execute(); err != nil {
+		os.Exit(1)
+	}
 }
 
 func init() {
