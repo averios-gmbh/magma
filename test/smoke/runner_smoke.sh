@@ -18,6 +18,17 @@
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 BIN="${1:-$HERE/../../bin/magma}"
+
+# Landlock's TCP rules need ABI v4 (Linux 6.7+); older kernels degrade the
+# net policy to unrestricted, so the net check skips rather than fails there.
+have_net_abi() {
+  local maj min
+  maj=$(uname -r | cut -d. -f1)
+  min=$(uname -r | cut -d. -f2)
+  [ "$maj" -gt 6 ] 2>/dev/null && return 0
+  [ "$maj" -eq 6 ] && [ "$min" -ge 7 ] 2>/dev/null && return 0
+  return 1
+}
 RUN_PORT=${RUN_PORT:-9001}
 SVC_PORT=${SVC_PORT:-8083}
 TOKEN=runner-smoke-token
@@ -75,8 +86,12 @@ envout=$(post '{"cmd":"/bin/sh","args":["-c","env | sort"],"cwd":"'"$WS"'/test-u
 case "$envout" in *SESSIONS_MONGO_URI*|*AGENT_API_KEY*) bad "env leaks a service secret";; *) ok "env is only what was sent";; esac
 ec=$(post '{"cmd":"/bin/sh","args":["-c","sleep 5"],"cwd":"'"$WS"'/test-user","timeout_ms":300,"max_output":1024,"env":'"$ENVJ"',"jail":{"workspace":"'"$WS"'/test-user"}}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["exit_code"])')
 check "timeout is 124" "124" "$ec"
-tcp=$(post '{"cmd":"/bin/sh","args":["-c","python3 -c \"import socket;socket.create_connection((chr(49)+chr(50)+chr(55)+chr(46)+chr(48)+chr(46)+chr(48)+chr(46)+chr(49),'"$RUN_PORT"'),2)\" 2>&1 | grep -c Permission"],"cwd":"'"$WS"'/test-user","timeout_ms":8000,"max_output":4096,"env":'"$ENVJ"',"jail":{"workspace":"'"$WS"'/test-user","net":"deny"}}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["stdout"].strip())')
-check "quarantine net=deny blocks TCP" "1" "$tcp"
+if have_net_abi; then
+  tcp=$(post '{"cmd":"/bin/sh","args":["-c","python3 -c \"import socket;socket.create_connection((chr(49)+chr(50)+chr(55)+chr(46)+chr(48)+chr(46)+chr(48)+chr(46)+chr(49),'"$RUN_PORT"'),2)\" 2>&1 | grep -c Permission"],"cwd":"'"$WS"'/test-user","timeout_ms":8000,"max_output":4096,"env":'"$ENVJ"',"jail":{"workspace":"'"$WS"'/test-user","net":"deny"}}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["stdout"].strip())')
+  check "quarantine net=deny blocks TCP" "1" "$tcp"
+else
+  echo "  skip - quarantine net=deny (kernel below Landlock ABI v4, Linux 6.7)"
+fi
 # cwd auto-creation: a not-yet-existing workspace dir is created, not failed.
 pwd=$(post '{"cmd":"/bin/sh","args":["-c","pwd"],"cwd":"'"$WS"'/not-yet","timeout_ms":10000,"max_output":4096,"env":'"$ENVJ"',"jail":{"workspace":"'"$WS"'/not-yet"}}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["stdout"].strip())')
 check "missing cwd is created" "$WS/not-yet" "$pwd"

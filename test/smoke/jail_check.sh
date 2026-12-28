@@ -12,6 +12,17 @@
 set -u
 BIN="$1"
 
+# Landlock's TCP rules need ABI v4 (Linux 6.7+); older kernels degrade the
+# net policy to unrestricted, so the net checks skip rather than fail there.
+have_net_abi() {
+  local maj min
+  maj=$(uname -r | cut -d. -f1)
+  min=$(uname -r | cut -d. -f2)
+  [ "$maj" -gt 6 ] 2>/dev/null && return 0
+  [ "$maj" -eq 6 ] && [ "$min" -ge 7 ] 2>/dev/null && return 0
+  return 1
+}
+
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/magma-jail-root.XXXXXX")
 WS="$ROOT/user-1"
 mkdir -p "$WS/.tmp" "$ROOT/samples"
@@ -111,20 +122,24 @@ fi
 JAIL_FSIZE=536870912
 
 echo "== TCP posture =="
-NET_PROBE_HOST=${NET_PROBE_HOST:-1.1.1.1}
-NET_PROBE_PORT=${NET_PROBE_PORT:-443}
-NET_PROBE='python3 -c "import sys,socket; s=socket.create_connection((sys.argv[1],int(sys.argv[2])),4); s.close(); print(\"net-ok\")" '"$NET_PROBE_HOST $NET_PROBE_PORT"
-JAIL_NET=unrestricted
-run "$NET_PROBE"
-check "unrestricted: TCP connect allowed" 0 "$RC" "$OUT"
-JAIL_NET=deny
-run "$NET_PROBE"
-if [ "$RC" -ne 0 ]; then
-  PASS=$((PASS+1)); printf 'PASS  deny: TCP connect refused (rc=%s)\n' "$RC"
+if ! have_net_abi; then
+  echo "SKIP  TCP posture (kernel below Landlock ABI v4, Linux 6.7)"
 else
-  FAIL=$((FAIL+1)); printf 'FAIL  deny: TCP connect succeeded\n'
+  NET_PROBE_HOST=${NET_PROBE_HOST:-1.1.1.1}
+  NET_PROBE_PORT=${NET_PROBE_PORT:-443}
+  NET_PROBE='python3 -c "import sys,socket; s=socket.create_connection((sys.argv[1],int(sys.argv[2])),4); s.close(); print(\"net-ok\")" '"$NET_PROBE_HOST $NET_PROBE_PORT"
+  JAIL_NET=unrestricted
+  run "$NET_PROBE"
+  check "unrestricted: TCP connect allowed" 0 "$RC" "$OUT"
+  JAIL_NET=deny
+  run "$NET_PROBE"
+  if [ "$RC" -ne 0 ]; then
+    PASS=$((PASS+1)); printf 'PASS  deny: TCP connect refused (rc=%s)\n' "$RC"
+  else
+    FAIL=$((FAIL+1)); printf 'FAIL  deny: TCP connect succeeded\n'
+  fi
+  JAIL_NET=unrestricted
 fi
-JAIL_NET=unrestricted
 
 echo
 echo "jail_check: $PASS passed, $FAIL failed"
