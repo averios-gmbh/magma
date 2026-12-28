@@ -18,10 +18,10 @@ build: ## Build the service
 	go build ./...
 
 build-cli: ## Build the runnable binary into bin/
-	go build -o bin/magma ./v1
+	go build -o bin/magma ./cmd/magma
 
 run: ## Run the agent locally (reads ./config.yaml)
-	go run ./v1 serve
+	go run ./cmd/magma serve
 
 test: ## Run the tests
 	go test ./...
@@ -40,7 +40,7 @@ clean: ## Remove build artifacts
 	rm -rf bin
 
 seed: ## Reset the local workspace with the embedded sample data
-	go run ./v1 seed --force
+	go run ./cmd/magma seed --force
 
 # --- Docker ------------------------------------------------------------------
 # There is no Helm chart, proto or swagger in baseline scope, so there are no

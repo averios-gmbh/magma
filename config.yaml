@@ -1,7 +1,7 @@
 # magma configuration.
 #
 # Every value can be overridden by an environment variable (see applyEnvOverrides
-# in v1/cmd/root.go), so a container can be repointed without a mounted config:
+# in internal/app/root.go), so a container can be repointed without a mounted config:
 #   AGENT_BASE_URL, AGENT_MODEL, AGENT_PROVIDER, AGENT_API_KEY, AGENT_API_KEY_ENV,
 #   AGENT_INSTRUCTION, AGENT_MAX_STEPS, AGENT_TURN_TIMEOUT_S,
 #   TOOLS_WORKSPACE_ROOT, TOOLS_TIMEOUT_DEFAULT_S, TOOLS_TIMEOUT_MAX_S,

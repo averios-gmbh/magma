@@ -21,10 +21,10 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 # Copy the source and build.
-COPY v1 v1/
+COPY cmd cmd/
 COPY internal internal/
 COPY pkg pkg/
-RUN go build -o bin/magma ./v1
+RUN go build -o bin/magma ./cmd/magma
 
 # ---- Runtime: Python base for the agent's scripts ---------------------------
 FROM python:3.12-slim
