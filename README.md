@@ -71,9 +71,10 @@ rlimits and a scrubbed environment stand between the command and the service
 - **Containerised.** One image with Python + curated data libraries
   (`pandas`, `numpy`, `openpyxl`, `requests`), running as a non-root user.
 - **Configurable model.** Points at any OpenAI-compatible endpoint or Gemini.
-- **Optional auth.** A bearer token locks the API down; off by default for
-  local use. Short-lived data tokens authenticate the interactive documents
-  that open in a browser tab.
+- **Optional auth.** Three modes behind one switch: open (the local-use
+  default), a bearer token, or a Kratos browser session whose identity is
+  the acting user. Short-lived data tokens authenticate the interactive
+  documents that open in a browser tab. See *Auth*.
 - **Turn metrics.** Every turn reports its token usage and performance — model
   and tool call counts, prompt/completion/total tokens, duration — in the API
   response and as a line under the answer in the chat UI.
@@ -175,7 +176,10 @@ without a mounted config:
 | `sessions.mongo_collection` | `SESSIONS_MONGO_COLLECTION` | `sessions` |
 | `web.address` | `WEB_ADDRESS` | `0.0.0.0` |
 | `web.port` | `WEB_PORT` | `8080` |
+| `auth.provider` | `AUTH_PROVIDER` | *(empty = derived from the token)* |
 | `auth.token` | `AUTH_TOKEN` | *(empty = open API)* |
+| `auth.kratos.url` | `AUTH_KRATOS_URL` | *(empty; required for `kratos`)* |
+| `auth.kratos.login_url` | `AUTH_KRATOS_LOGIN_URL` | *(empty = Kratos' flow endpoint)* |
 
 `agent.provider` selects the model family: `openai` (any OpenAI-compatible
 endpoint, via `base_url`) or `gemini`. `agent.api_key_env` names the
@@ -203,9 +207,10 @@ unreachable is logged, and the service continues with in-memory sessions.
 ## API
 
 All endpoints live under the `web.api_prefix` (`/api/v1`). Health is at
-`/health`. Auth is optional: when `auth.token` is set, send
-`Authorization: Bearer <token>` on every `/api/v1` call; unset, the API is
-open (the local-use mode).
+`/health`. The credential depends on the auth provider (`auth.provider`):
+the bearer mode carries `Authorization: Bearer <token>` on every `/api/v1`
+call, the kratos mode carries the session cookie, and the open mode (the
+local-use default) takes none. See *Auth*.
 
 | Method | Path | Purpose |
 |--------|------|---------|
@@ -229,8 +234,10 @@ open (the local-use mode).
 | `GET` | `/api/v1/files/share` | The access entries of one path (`?user_id=`, `?path=`) |
 | `PUT` | `/api/v1/files/share` | Grant a user, group or public access (`?user_id=`, body `{path, grantee_type, grantee_id, perms}`) |
 | `DELETE` | `/api/v1/files/share` | Revoke one access entry (`?user_id=`, `?path=`, `?type=`, `?id=`) |
-| `GET` | `/api/v1/auth/config` | Whether the service requires a bearer token (`static_token`) |
+| `GET` | `/api/v1/auth/config` | The auth mode: `provider`, the Kratos URLs, `static_token` |
 | `POST` | `/api/v1/auth/data-token` | Mint a short-lived data token for a document tab |
+| `GET` | `/api/v1/me` | The signed-in identity (kratos mode) |
+| `GET` | `/api/v1/auth/logout` | The same-origin browser logout (kratos mode) |
 
 **Chat request:** `{ "message": string, "session_id"?: string, "user_id"?: string }`.
 An empty `session_id` starts a new conversation; the response returns the id to
@@ -262,20 +269,42 @@ and `done` when the turn ends.
 
 ### Auth
 
-Auth is optional and has one mode. Out of the box the service runs open (the
-local-use mode); set `auth.token` and every `/api/v1` call carries
-`Authorization: Bearer <token>`. The built-in UI reads `GET /auth/config` at
-boot to learn whether a token is required, and carries the token it holds on
-every call.
+`auth.provider` picks the mode. **Open** (the default, local use) takes no
+credential on any call. **Bearer** is the static token: set `auth.token` and
+every `/api/v1` call carries `Authorization: Bearer <token>`. **Kratos** is
+the browser session: the service validates the `ory_kratos_session` cookie
+against a Kratos server (`GET /sessions/whoami`), and the identity is the
+acting user — an explicit `user_id` cannot move a request into another
+user's workspace.
 
-Two endpoint families sit outside the bearer group, because a browser tab
+An empty `auth.provider` derives the mode from the token — a set
+`auth.token` is the bearer mode, an empty one the open mode — so a
+deployment that only ever set the token keeps running as it was configured.
+A provider that contradicts its credentials (kratos with a token, bearer
+without one) or an unknown name fails fast before the service starts.
+
+In the kratos mode the chat UI drives the sign-in: it confirms the session
+through `GET /me` at boot and when a tab wakes, routes a signed-out browser
+to the login page — Kratos' flow endpoint, or the deployment's own page
+through `auth.kratos.login_url` — and signs out through the browser logout
+flow, with the same-origin `GET /auth/logout` as the fallback. One
+deployment caveat ties it together: the session cookie must reach the API
+calls, so serve Kratos' public API under the app's own origin (a
+reverse-proxy path) or a parent domain whose cookie covers the app — and
+keep the URL reachable from the service for the session check.
+
+Two endpoint families sit outside the auth group, because a browser tab
 opened with `window.open` cannot send headers: the file **view** and **data**
 endpoints. They accept the credential as a `token` query parameter — the
-static token when one is configured — or a **data token** minted with
-`POST /auth/data-token` (24 h, behind the API auth, bound to the user the call
-acts as). A data token forces its owner's workspace: the `user_id` parameter
-cannot move a request into another user's tree. The sandboxed documents that
-open in a tab use it exactly this way.
+static token when one is configured, or — under Kratos — a **data token**
+minted with `POST /auth/data-token` (24 h, behind the API auth, bound to
+the user the call acts as; the UI mints it whenever the session confirms,
+because the sandboxed document runs from an opaque origin and carries no
+cookie). The view endpoint also accepts the session cookie itself: a
+top-level navigation from the app carries it. A data token forces its
+owner's workspace: the `user_id` parameter cannot move a request into
+another user's tree. Behind sign-in the view and data endpoints no longer
+fall open for tokenless callers.
 
 ### Workspace files
 
@@ -473,13 +502,15 @@ assets — that talks to the API same-origin, so there are no CORS concerns.
   every turn. The workspace panel resizes by dragging its left edge; the
   width is remembered.
 - **Settings (⚙).** The gear opens a dialog with three sections, each saying
-  what it holds. *Account* shows the user you are acting as. *Appearance*
-  picks the theme (Light, Dark or System) the moment you choose it. *Advanced*
-  sets the bearer token (when `auth.token` is on) and the user id, both kept
-  in `localStorage`.
+  what it holds. *Account* shows who you are acting as — the user id, or,
+  behind Kratos sign-in, the signed-in identity with its sign-in and sign-out
+  buttons. *Appearance* picks the theme (Light, Dark or System) the moment
+  you choose it. *Advanced* sets the bearer token and the user id, both kept
+  in `localStorage` — hidden behind Kratos sign-in, where the identity owns
+  the workspace.
 
-The page itself is not behind the bearer token — it is just a client. The API
-calls it makes are the ones that require the token.
+The page itself carries no credential — it is just a client; the API calls
+it makes are the ones that require one.
 
 ## The code tools
 
@@ -890,10 +921,13 @@ magma/
       folders.go             directory create / rename / delete
       shares.go              the share endpoints
       stream.go              SSE over RunEvents
-      auth.go                optional bearer token, /auth/config
+      auth.go                /auth/config, /me, /auth/logout, the effective user
       datatokens.go          short-lived tokens for document tabs
       access.go              the access checks behind ?owner=
       metrics.go             turn metrics
+    auth/
+      auth.go                the provider seam: interface, open, bearer
+      kratos.go              the Kratos session provider: whoami, the logout flow
     cli/                     the root command: banner, log level, config file
     log/                     the slog-backed logging shim
     share/                   the access model: Access, Claims, the permission filter

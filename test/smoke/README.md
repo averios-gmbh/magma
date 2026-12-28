@@ -21,3 +21,9 @@ test/smoke/runner_smoke.sh          # defaults to bin/magma
 `split_smoke.sh` leaves the compose stack running afterwards for manual
 testing at http://localhost:8084 (`docker compose down -v` in
 `deploy/compose` tears it down).
+
+The Kratos auth mode has no shell smoke by design: the provider and the
+session wiring are covered by `go test` — `internal/auth` drives a stand-in
+Kratos (whoami, the session guard, the logout flow), `internal/api/rest`
+covers the effective-user and signed-in-credential paths — and the sign-in
+dance itself is browser behaviour the shell scripts cannot reach.
