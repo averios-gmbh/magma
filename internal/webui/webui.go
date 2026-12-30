@@ -24,6 +24,12 @@ var indexHTML []byte
 //go:embed vendor
 var vendor embed.FS
 
+// assets carries the UI image assets (the brand logo and its mobile mark),
+// embedded like the page and the bundles.
+//
+//go:embed assets
+var assets embed.FS
+
 // vendorFiles is the allow list of bundles the page may request, keyed by the
 // URL segment. An explicit map keeps the route from turning into a file
 // browser over the embedded directory.
@@ -64,5 +70,34 @@ func VendorHandler() gin.HandlerFunc {
 		}
 		c.Header("Cache-Control", "no-store")
 		c.Data(200, "application/javascript; charset=utf-8", data)
+	}
+}
+
+// assetFiles is the allow list of UI image assets, keyed by the URL segment —
+// the same explicit-map pattern as vendorFiles, so /assets/<file> can never
+// browse the embedded directory.
+var assetFiles = map[string]string{
+	"magma-logo.png": "assets/magma-logo.png",
+	"magma-mark.png": "assets/magma-mark.png",
+}
+
+// AssetsHandler serves one UI image asset at /assets/<file>. Like the page
+// and the bundles, the assets change with every build and are served
+// uncached so a page and its images never end up as a stale mix.
+func AssetsHandler() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		name := c.Param("file")
+		path, ok := assetFiles[name]
+		if !ok {
+			c.AbortWithStatus(http.StatusNotFound)
+			return
+		}
+		data, err := assets.ReadFile(path)
+		if err != nil {
+			c.AbortWithStatus(http.StatusNotFound)
+			return
+		}
+		c.Header("Cache-Control", "no-store")
+		c.Data(200, "image/png", data)
 	}
 }

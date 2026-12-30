@@ -199,6 +199,7 @@ var ServeCmd = &cobra.Command{
 		// previews — public for the same reason the page is.
 		webServer.GetRouter().GET("/", webui.Handler())
 		webServer.GetRouter().GET("/vendor/:file", webui.VendorHandler())
+		webServer.GetRouter().GET("/assets/:file", webui.AssetsHandler())
 
 		errChan := make(chan error, 1)
 		go func() {
