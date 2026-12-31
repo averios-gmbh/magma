@@ -60,6 +60,13 @@ type Config struct {
 	// finishes otherwise runs until the model stops; the cap ends the turn
 	// with a short note instead. Zero means the default (16).
 	MaxSteps int
+	// MaxContextTokens is the token budget of the prompt sent to the model.
+	// A conversation that outgrows it is trimmed before the call: the tool
+	// payloads are capped first, then the oldest turns are dropped whole, so
+	// the endpoint never sees a request too large for its context window.
+	// Zero means the harness default (DefaultMaxContextTokens); a negative
+	// value disables the trimming and sends the whole history as it is.
+	MaxContextTokens int
 }
 
 // Harness runs one agent.
@@ -136,6 +143,19 @@ func New(config Config) (*Harness, error) {
 		return nil, nil
 	}
 
+	// A conversation that outgrows the model's context window would have its
+	// turns refused by the endpoint; the trimmer keeps the prompt within the
+	// budget. Zero takes the default; a negative budget sends the history as
+	// it is.
+	budget := config.MaxContextTokens
+	if budget == 0 {
+		budget = DefaultMaxContextTokens
+	}
+	callbacks := []llmagent.BeforeModelCallback{limit}
+	if budget > 0 {
+		callbacks = append(callbacks, contextTrimmer{budget: budget}.beforeModel)
+	}
+
 	instance, err := llmagent.New(llmagent.Config{
 		Name:                 config.Name,
 		Description:          config.Description,
@@ -143,7 +163,7 @@ func New(config Config) (*Harness, error) {
 		Model:                config.Model,
 		Tools:                config.Tools,
 		Toolsets:             config.Toolsets,
-		BeforeModelCallbacks: []llmagent.BeforeModelCallback{limit},
+		BeforeModelCallbacks: callbacks,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("agent: build the agent: %w", err)

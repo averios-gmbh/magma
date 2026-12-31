@@ -36,6 +36,10 @@ type AgentConfig struct {
 	// MaxSteps caps the model calls of one turn. Zero means the harness
 	// default.
 	MaxSteps int `mapstructure:"max_steps"`
+	// MaxContextTokens is the token budget of the prompt sent to the model.
+	// A conversation that outgrows it is trimmed before the call. Zero means
+	// the harness default; a negative value disables the trimming.
+	MaxContextTokens int `mapstructure:"max_context_tokens"`
 	// TurnTimeoutS bounds one chat turn in seconds, even when a model call or
 	// a tool hangs. Zero means 600.
 	TurnTimeoutS int `mapstructure:"turn_timeout_s"`
@@ -154,14 +158,15 @@ func buildAgent(ctx context.Context, cfg AgentConfig, toolCfg tools.Config, work
 	}
 
 	return agent.New(agent.Config{
-		Name:           "magma",
-		Description:    "A general-purpose agent that performs tasks by running shell commands and Python scripts in a workspace.",
-		Instruction:    instruction,
-		Model:          instance,
-		Tools:          []tool.Tool{shellTool, pythonTool},
-		Toolsets:       buildToolsets(cfg),
-		AppName:        "magma",
-		SessionService: sessions,
-		MaxSteps:       cfg.MaxSteps,
+		Name:             "magma",
+		Description:      "A general-purpose agent that performs tasks by running shell commands and Python scripts in a workspace.",
+		Instruction:      instruction,
+		Model:            instance,
+		Tools:            []tool.Tool{shellTool, pythonTool},
+		Toolsets:         buildToolsets(cfg),
+		AppName:          "magma",
+		SessionService:   sessions,
+		MaxSteps:         cfg.MaxSteps,
+		MaxContextTokens: cfg.MaxContextTokens,
 	})
 }

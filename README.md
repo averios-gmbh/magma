@@ -153,6 +153,7 @@ without a mounted config:
 | `agent.api_key_env` | `AGENT_API_KEY_ENV` | *(empty)* |
 | `agent.instruction` | `AGENT_INSTRUCTION` | *(built-in prompt)* |
 | `agent.max_steps` | `AGENT_MAX_STEPS` | `16` |
+| `agent.max_context_tokens` | `AGENT_MAX_CONTEXT_TOKENS` | `16384` |
 | `agent.turn_timeout_s` | `AGENT_TURN_TIMEOUT_S` | `600` |
 | `tools.workspace_root` | `TOOLS_WORKSPACE_ROOT` | `./workspace` (`/workspace` in the image) |
 | `tools.timeout_default_s` | `TOOLS_TIMEOUT_DEFAULT_S` | `60` |
