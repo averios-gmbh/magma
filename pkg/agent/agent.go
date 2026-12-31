@@ -77,7 +77,7 @@ type Harness struct {
 	app      string
 	sessions session.Service
 	steps    *stepCounter
-	titles   *titleStore
+	metas    *metaStore
 }
 
 // stepCounter counts the model calls of one invocation, so the harness can cap
@@ -201,7 +201,7 @@ func New(config Config) (*Harness, error) {
 	if err != nil {
 		return nil, fmt.Errorf("agent: build the runner: %w", err)
 	}
-	return &Harness{runner: run, app: app, sessions: sessions, steps: steps, titles: newTitleStore()}, nil
+	return &Harness{runner: run, app: app, sessions: sessions, steps: steps, metas: newMetaStore()}, nil
 }
 
 // appendNudge adds the last-step nudge to the system instruction of one
@@ -308,17 +308,20 @@ type Message struct {
 type SessionSummary struct {
 	ID        string    `json:"id"`
 	Title     string    `json:"title"`
+	Folder    string    `json:"folder,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
 	Messages  int       `json:"messages"`
 }
 
 // SessionCatalog is the optional part of a session store that carries a title
-// per conversation and lists them cheaply. The Mongo store implements it; the
-// harness falls back to List and Get when a store does not, and keeps the
-// names it is given in-process (see titleStore).
+// and a folder per conversation and lists them cheaply. The Mongo store
+// implements it; the harness falls back to List and Get when a store does
+// not, and keeps the names and the folders it is given in-process (see
+// metaStore).
 type SessionCatalog interface {
 	Summaries(ctx context.Context, appName, userID string) ([]SessionSummary, error)
 	SetTitle(ctx context.Context, appName, userID, sessionID, title string) error
+	SetFolder(ctx context.Context, appName, userID, sessionID, folder string) error
 }
 
 // History returns every turn of a conversation, in order, so a client can
@@ -404,11 +407,16 @@ func (h *Harness) Sessions(ctx context.Context, userID string) ([]SessionSummary
 		}
 		summaries = append(summaries, summaryOf(full.Session))
 	}
-	// A store without titles keeps its names in the harness; they stand in
-	// place of the title derived from the first turn.
+	// A store without names and folders keeps them in the harness; they stand
+	// in place of the title derived from the first turn, and they place the
+	// conversation in the folder hierarchy.
 	for i := range summaries {
-		if named := h.titles.get(userID, summaries[i].ID); named != "" {
-			summaries[i].Title = named
+		meta := h.metas.get(userID, summaries[i].ID)
+		if meta.Title != "" {
+			summaries[i].Title = meta.Title
+		}
+		if meta.Folder != "" {
+			summaries[i].Folder = meta.Folder
 		}
 	}
 	sort.SliceStable(summaries, func(i, j int) bool {
@@ -417,7 +425,7 @@ func (h *Harness) Sessions(ctx context.Context, userID string) ([]SessionSummary
 	return summaries, nil
 }
 
-// Rename sets the name of a conversation. A store that carries titles keeps
+// Rename sets the name of a conversation. A store that carries names keeps
 // the name itself; one that carries none — the in-memory store — keeps it in
 // the harness, for as long as the harness lives, like the conversations
 // themselves. The conversation has to exist: a name for nothing is a mistake
@@ -435,10 +443,33 @@ func (h *Harness) Rename(ctx context.Context, userID, sessionID, title string) e
 	}
 	catalog, ok := h.sessions.(SessionCatalog)
 	if !ok {
-		h.titles.set(userID, sessionID, title)
+		h.metas.setTitle(userID, sessionID, title)
 		return nil
 	}
 	return catalog.SetTitle(ctx, h.app, userID, sessionID, title)
+}
+
+// Move places a conversation in the folder hierarchy: the path names the
+// folder, the empty path the root. Folders are implicit — a path exists while
+// a conversation sits in it, and vanishes with the last one. The path follows
+// NormalizeFolder; the conversation has to exist, like for a rename.
+func (h *Harness) Move(ctx context.Context, userID, sessionID, folder string) error {
+	if userID == "" || sessionID == "" {
+		return errors.New("agent: userID and sessionID are required")
+	}
+	folder, err := NormalizeFolder(folder)
+	if err != nil {
+		return err
+	}
+	if _, err := h.load(ctx, userID, sessionID); err != nil {
+		return err
+	}
+	catalog, ok := h.sessions.(SessionCatalog)
+	if !ok {
+		h.metas.setFolder(userID, sessionID, folder)
+		return nil
+	}
+	return catalog.SetFolder(ctx, h.app, userID, sessionID, folder)
 }
 
 // Delete removes a conversation.
@@ -446,42 +477,83 @@ func (h *Harness) Delete(ctx context.Context, userID, sessionID string) error {
 	if userID == "" || sessionID == "" {
 		return errors.New("agent: userID and sessionID are required")
 	}
-	h.titles.forget(userID, sessionID)
+	h.metas.forget(userID, sessionID)
 	return h.sessions.Delete(ctx, &session.DeleteRequest{AppName: h.app, UserID: userID, SessionID: sessionID})
 }
 
-// titleStore keeps the names of conversations a session store cannot carry
-// them itself — the in-memory one — for as long as the harness lives. It is
-// keyed by user and session, like the conversations are.
-type titleStore struct {
-	mu     sync.Mutex
-	titles map[string]string
+// NormalizeFolder cleans a session folder path: the spaces around the path
+// and its segments are trimmed, and the empty path — the root — is valid. It
+// rejects everything that is not a plain hierarchy: absolute paths, dot
+// segments and empty segments. Clients validate with it and the harness
+// normalizes with it, so both speak the same paths.
+func NormalizeFolder(folder string) (string, error) {
+	folder = strings.TrimSpace(folder)
+	if folder == "" {
+		return "", nil
+	}
+	segments := strings.Split(folder, "/")
+	clean := make([]string, 0, len(segments))
+	for _, segment := range segments {
+		segment = strings.TrimSpace(segment)
+		if segment == "" || segment == "." || segment == ".." {
+			return "", fmt.Errorf("agent: %q is not a valid folder path", folder)
+		}
+		clean = append(clean, segment)
+	}
+	return strings.Join(clean, "/"), nil
 }
 
-func newTitleStore() *titleStore {
-	return &titleStore{titles: map[string]string{}}
+// sessionMeta is what a store without names and folders carries itself: the
+// name and the folder of one conversation.
+type sessionMeta struct {
+	Title  string
+	Folder string
 }
 
-func titleKey(userID, sessionID string) string {
+// metaStore keeps the names and the folders of conversations a session store
+// cannot carry them itself — the in-memory one — for as long as the harness
+// lives. It is keyed by user and session, like the conversations are.
+type metaStore struct {
+	mu    sync.Mutex
+	metas map[string]sessionMeta
+}
+
+func newMetaStore() *metaStore {
+	return &metaStore{metas: map[string]sessionMeta{}}
+}
+
+func metaKey(userID, sessionID string) string {
 	return userID + "\x00" + sessionID
 }
 
-func (s *titleStore) set(userID, sessionID, title string) {
+func (s *metaStore) get(userID, sessionID string) sessionMeta {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.titles[titleKey(userID, sessionID)] = title
+	return s.metas[metaKey(userID, sessionID)]
 }
 
-func (s *titleStore) get(userID, sessionID string) string {
+func (s *metaStore) setTitle(userID, sessionID, title string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.titles[titleKey(userID, sessionID)]
+	key := metaKey(userID, sessionID)
+	meta := s.metas[key]
+	meta.Title = title
+	s.metas[key] = meta
 }
 
-func (s *titleStore) forget(userID, sessionID string) {
+func (s *metaStore) setFolder(userID, sessionID, folder string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.titles, titleKey(userID, sessionID))
+	key := metaKey(userID, sessionID)
+	meta := s.metas[key]
+	meta.Folder = folder
+	s.metas[key] = meta
+}
+
+func (s *metaStore) forget(userID, sessionID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.metas, metaKey(userID, sessionID))
 }
 
 // Fork copies a conversation up to a point into a new one and returns its id.

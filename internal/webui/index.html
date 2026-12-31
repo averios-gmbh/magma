@@ -266,6 +266,18 @@
     background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.3);
     border-radius:4px;padding:2px 6px;outline:none;
   }
+  /* the folder rows of the tree: an arrow, the folder's name, the count of
+     what it holds; the conversations of a folder hang under it */
+  #nav-sessions .folder-item{
+    padding:6px 12px;border-radius:6px;cursor:pointer;display:flex;align-items:center;gap:6px;
+    color:rgba(255,255,255,.85);
+  }
+  #nav-sessions .folder-item:hover{background:rgba(255,255,255,.07);color:#fff}
+  #nav-sessions .f-arrow{font-size:10px;width:10px;flex:none;color:rgba(255,255,255,.45)}
+  #nav-sessions .f-name{font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #nav-sessions .f-count{font-size:11px;color:rgba(255,255,255,.4);margin-left:auto;flex:none}
+  #nav-sessions .folder-children{list-style:none;margin:1px 0 1px 14px;padding:0;display:flex;flex-direction:column;gap:1px}
+  #nav-sessions .folder-children.folded{display:none}
   #nav-sessions .nav-hint{padding:6px 12px;font-size:12px;color:rgba(255,255,255,.45)}
   .s-title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .s-meta{font-size:12px;color:var(--muted);margin-top:2px}
@@ -1584,8 +1596,14 @@ function markActiveSession(){
   });
 }
 
-// The conversations are sub-items of the Sessions entry in the navigation
-// bar: the listing renders under it, the current one wears the active mark.
+// The conversations hang under the Sessions entry of the navigation bar in a
+// tree: the folders they carry group them, the root ones stay ungrouped.
+// lastSessions feeds the context menu's folder entries; collapsedFolders
+// remembers which folders the user folded away. The current one wears the
+// active mark.
+let lastSessions = [];
+const collapsedFolders = new Set();
+
 async function loadSessions(){
   const list = $("nav-sessions");
   list.innerHTML = '<li class="nav-hint">Loading…</li>';
@@ -1596,34 +1614,142 @@ async function loadSessions(){
       return;
     }
     const data = await resp.json();
-    const sessions = data.sessions || [];
+    lastSessions = data.sessions || [];
     list.innerHTML = "";
-    if (!sessions.length){
+    if (!lastSessions.length){
       list.innerHTML = '<li class="nav-hint">No conversations yet.</li>';
       return;
     }
-    for (const s of sessions){
-      const li = el("li", "session-item");
-      li.dataset.id = s.id;
-      const when = s.updated_at ? new Date(s.updated_at).toLocaleString() : "";
-      li.innerHTML =
-        '<div class="s-title">' + escapeHtml(s.title || s.id) + "</div>" +
-        '<div class="s-meta">' + (s.messages || 0) + " entries · " + escapeHtml(when) + "</div>";
-      li.addEventListener("click", () => loadTranscript(s.id));
-      // The row's actions live in its right-click menu, like the file rows.
-      li.addEventListener("contextmenu", (e) => {
-        e.preventDefault();
-        showContextMenu(e.clientX, e.clientY, [
-          { label: "✏️ Rename", action: () => renameSession(s.id, s.title || s.id) },
-          { label: "🗑 Delete", action: () => deleteSession(s.id, s.title || s.id), danger: true },
-        ]);
-      });
-      list.appendChild(li);
-    }
+    renderSessions(list, lastSessions, "");
     markActiveSession();
   } catch (e){
     list.innerHTML = '<li class="nav-hint">Error: ' + escapeHtml(e.message) + "</li>";
   }
+}
+
+// directChild places a conversation's folder under prefix: "" when the
+// conversation belongs to prefix itself, the next segment when it opens a
+// folder below prefix, null when its folder sits elsewhere in the tree.
+function directChild(folder, prefix){
+  let rest = folder;
+  if (prefix !== ""){
+    if (!folder.startsWith(prefix + "/")) return null;
+    rest = folder.slice(prefix.length + 1);
+  }
+  if (rest === "") return "";
+  return rest.split("/")[0];
+}
+
+// renderSessions draws one level of the tree: the folders below prefix, then
+// the conversations of prefix itself. Folders come first, like the
+// directories of the file panel; the conversations keep the order of the
+// listing, the most recent first.
+function renderSessions(container, sessions, prefix){
+  const folders = new Map();
+  const own = [];
+  for (const s of sessions){
+    const child = directChild(s.folder || "", prefix);
+    if (child === null) continue;
+    if (child === ""){
+      own.push(s);
+      continue;
+    }
+    if (!folders.has(child)) folders.set(child, []);
+    folders.get(child).push(s);
+  }
+  for (const name of [...folders.keys()].sort()){
+    const path = prefix ? prefix + "/" + name : name;
+    const row = el("li", "folder-item");
+    row.title = path;
+    const collapsed = collapsedFolders.has(path);
+    row.innerHTML =
+      '<span class="f-arrow">' + (collapsed ? "▸" : "▾") + "</span>" +
+      '<span class="f-name">📁 ' + escapeHtml(name) + "</span>" +
+      '<span class="f-count">' + countUnder(path) + "</span>";
+    const children = el("ul", "folder-children");
+    if (collapsed) children.classList.add("folded");
+    row.addEventListener("click", () => {
+      const nowFolded = children.classList.toggle("folded");
+      if (nowFolded) collapsedFolders.add(path);
+      else collapsedFolders.delete(path);
+      row.querySelector(".f-arrow").textContent = nowFolded ? "▸" : "▾";
+    });
+    container.appendChild(row);
+    container.appendChild(children);
+    renderSessions(children, folders.get(name), path);
+  }
+  for (const s of own) container.appendChild(sessionRow(s));
+}
+
+// countUnder counts the conversations a folder holds, its subfolders included.
+function countUnder(path){
+  return lastSessions.filter((s) => (s.folder || "").startsWith(path + "/")).length;
+}
+
+// sessionRow is one conversation in the list: its title, its meta line, and
+// the right-click menu that carries its actions, like the file rows.
+function sessionRow(s){
+  const li = el("li", "session-item");
+  li.dataset.id = s.id;
+  const when = s.updated_at ? new Date(s.updated_at).toLocaleString() : "";
+  li.innerHTML =
+    '<div class="s-title">' + escapeHtml(s.title || s.id) + "</div>" +
+    '<div class="s-meta">' + (s.messages || 0) + " entries · " + escapeHtml(when) + "</div>";
+  li.addEventListener("click", () => loadTranscript(s.id));
+  li.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    showContextMenu(e.clientX, e.clientY, sessionMenu(s));
+  });
+  return li;
+}
+
+// sessionMenu is the right-click menu of a conversation: the folders it can
+// move to — every folder that exists, the root, and a path of its own —
+// then the rename and the delete.
+function sessionMenu(s){
+  const current = s.folder || "";
+  const items = [];
+  const folders = [...new Set(lastSessions.map((x) => x.folder || "").filter(Boolean))].sort();
+  for (const f of folders){
+    if (f === current) continue;
+    items.push({ label: "📁 Move to " + f, action: () => moveSession(s.id, f) });
+  }
+  if (current !== ""){
+    items.push({ label: "📁 Move to root", action: () => moveSession(s.id, "") });
+  }
+  items.push({
+    label: "📁 Move to folder…",
+    action: () => openNameDialog({
+      title: "Move to folder",
+      value: current,
+      confirmLabel: "Move",
+      onSubmit: (path) => moveSession(s.id, path),
+    }),
+  });
+  items.push({ label: "✏️ Rename", action: () => renameSession(s.id, s.title || s.id) });
+  items.push({ label: "🗑 Delete", action: () => deleteSession(s.id, s.title || s.id), danger: true });
+  return items;
+}
+
+// moveSession places a conversation in a folder through PATCH
+// /chat/:session; the empty path is the root. The list refreshes.
+function moveSession(sessionId, folder){
+  fetch(API + "/chat/" + encodeURIComponent(sessionId), {
+    method: "PATCH",
+    headers: authHeaders(),
+    body: JSON.stringify({ folder: folder, user_id: getUser() }),
+  })
+    .then(async (resp) => {
+      if (resp.ok) return;
+      let detail = "HTTP " + resp.status;
+      try {
+        const j = await resp.json();
+        if (j && j.error) detail = j.error;
+      } catch (e){}
+      throw new Error(detail);
+    })
+    .catch((e) => toast("Could not move the conversation: " + e.message, true))
+    .finally(() => loadSessions());
 }
 
 async function loadTranscript(sessionId){

@@ -17,10 +17,12 @@ conversation outgrows the context window. The second changes the step cap:
 the last model call a turn is allowed to make carries a nudge that the turn
 ends after its reply, so the model offers to continue instead of the turn
 dying mid-task, and the note past the cap points the same way. The third
-lets a conversation be renamed even when the session store carries no
-titles: the harness keeps the name in-process (`titleStore`), for as long as
-it lives, like the conversations themselves, so renaming works with the
-in-memory store too. Everything else in the package is as vendored.
+lets a conversation be renamed and moved even when the session store
+carries neither: the harness keeps the names and the folders in-process
+(`metaStore`), for as long as it lives, like the conversations themselves,
+so both work with the in-memory store too; the catalog grew `SetFolder`
+beside `SetTitle`, and `NormalizeFolder` is the path rule the clients and
+the harness share. Everything else in the package is as vendored.
 
 The package carries no private dependencies: the agent harness runs on
 Google's ADK (`google.golang.org/adk`), the Gemini SDK

@@ -75,6 +75,10 @@ type mongoSessionDoc struct {
 	// first user turn names it.
 	Title string `bson:"title,omitempty"`
 
+	// Folder is the path of the folder the conversation sits in within the
+	// hierarchy of the user; empty means the root.
+	Folder string `bson:"folder,omitempty"`
+
 	// State is the session state, AppState and UserState the shared state.
 	// The keys carry no prefix; the prefixes are put back on read.
 	State     map[string]any `bson:"state,omitempty"`
@@ -213,7 +217,7 @@ func (s *MongoSessionService) Delete(ctx context.Context, req *adksession.Delete
 }
 
 // Summaries lists the conversations of a user, the most recent first, each
-// with its title and the number of turns. It is the fast path of
+// with its title, its folder and the number of turns. It is the fast path of
 // [SessionCatalog]; the title is the stored one, or the first user turn.
 func (s *MongoSessionService) Summaries(ctx context.Context, appName, userID string) ([]SessionSummary, error) {
 	filter := bson.D{{Key: "app_name", Value: appName}}
@@ -234,7 +238,7 @@ func (s *MongoSessionService) Summaries(ctx context.Context, appName, userID str
 			return nil, fmt.Errorf("agent: decode a session: %w", err)
 		}
 
-		summary := SessionSummary{ID: doc.SessionID, Title: doc.Title, UpdatedAt: doc.UpdateTime}
+		summary := SessionSummary{ID: doc.SessionID, Title: doc.Title, Folder: doc.Folder, UpdatedAt: doc.UpdateTime}
 		events, err := decodeEvents(doc.Events)
 		if err != nil {
 			return nil, err
@@ -261,6 +265,20 @@ func (s *MongoSessionService) SetTitle(ctx context.Context, appName, userID, ses
 		bson.D{{Key: "$set", Value: bson.D{{Key: "title", Value: title}}}})
 	if err != nil {
 		return fmt.Errorf("agent: set the title: %w", err)
+	}
+	if result.MatchedCount == 0 {
+		return fmt.Errorf("%w: %q", adksession.ErrNotFound, sessionID)
+	}
+	return nil
+}
+
+// SetFolder places a conversation in the folder hierarchy: the path names
+// the folder, the empty path the root.
+func (s *MongoSessionService) SetFolder(ctx context.Context, appName, userID, sessionID, folder string) error {
+	result, err := s.coll.UpdateOne(ctx, sessionKey(appName, userID, sessionID),
+		bson.D{{Key: "$set", Value: bson.D{{Key: "folder", Value: folder}}}})
+	if err != nil {
+		return fmt.Errorf("agent: set the folder: %w", err)
 	}
 	if result.MatchedCount == 0 {
 		return fmt.Errorf("%w: %q", adksession.ErrNotFound, sessionID)

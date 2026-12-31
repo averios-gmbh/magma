@@ -351,28 +351,38 @@ func TestRenameRequiresTheConversation(t *testing.T) {
 	}
 }
 
-// titledStore is a session store that carries titles: it wraps the in-memory
-// service and remembers the names it is given.
-type titledStore struct {
+// catalogStore is a session store that carries titles and folders: it wraps
+// the in-memory service and remembers the names and the placements it is
+// given.
+type catalogStore struct {
 	session.Service
-	mu     sync.Mutex
-	titles map[string]string
+	mu      sync.Mutex
+	titles  map[string]string
+	folders map[string]string
 }
 
-func (s *titledStore) Summaries(_ context.Context, _, _ string) ([]SessionSummary, error) {
+func (s *catalogStore) Summaries(_ context.Context, _, _ string) ([]SessionSummary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	title, ok := s.titles["session-1"]
-	if !ok {
+	folder := s.folders["session-1"]
+	if !ok && folder == "" {
 		return []SessionSummary{}, nil
 	}
-	return []SessionSummary{{ID: "session-1", Title: title, UpdatedAt: time.Now()}}, nil
+	return []SessionSummary{{ID: "session-1", Title: title, Folder: folder, UpdatedAt: time.Now()}}, nil
 }
 
-func (s *titledStore) SetTitle(_ context.Context, _, _, sessionID, title string) error {
+func (s *catalogStore) SetTitle(_ context.Context, _, _, sessionID, title string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.titles[sessionID] = title
+	return nil
+}
+
+func (s *catalogStore) SetFolder(_ context.Context, _, _, sessionID, folder string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.folders[sessionID] = folder
 	return nil
 }
 
@@ -380,7 +390,7 @@ func (s *titledStore) SetTitle(_ context.Context, _, _, sessionID, title string)
 // keeps the name itself: the harness hands it over, and the listing comes
 // back from the store.
 func TestRenameGoesToAStoreThatCarriesTitles(t *testing.T) {
-	store := &titledStore{Service: session.InMemoryService(), titles: map[string]string{}}
+	store := &catalogStore{Service: session.InMemoryService(), titles: map[string]string{}, folders: map[string]string{}}
 	harness, err := New(Config{
 		Name:           "greeter",
 		Model:          fakeModel{reply: "x"},
@@ -408,5 +418,126 @@ func TestRenameGoesToAStoreThatCarriesTitles(t *testing.T) {
 	}
 	if len(summaries) != 1 || summaries[0].Title != "Named" {
 		t.Fatalf("Sessions = %+v, want the stored name", summaries)
+	}
+}
+
+// TestMoveGoesToAStoreThatCarriesFolders verifies that a store with folders
+// keeps the placement itself: the harness hands it over, and the listing
+// comes back from the store.
+func TestMoveGoesToAStoreThatCarriesFolders(t *testing.T) {
+	store := &catalogStore{Service: session.InMemoryService(), titles: map[string]string{}, folders: map[string]string{}}
+	harness, err := New(Config{
+		Name:           "greeter",
+		Model:          fakeModel{reply: "x"},
+		SessionService: store,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx := context.Background()
+	if _, err := harness.Run(ctx, "user-1", "session-1", "hi"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if err := harness.Move(ctx, "user-1", "session-1", "work/reports"); err != nil {
+		t.Fatalf("Move: %v", err)
+	}
+	store.mu.Lock()
+	stored := store.folders["session-1"]
+	store.mu.Unlock()
+	if stored != "work/reports" {
+		t.Fatalf("the store holds %q, want the folder it was given", stored)
+	}
+	summaries, err := harness.Sessions(ctx, "user-1")
+	if err != nil {
+		t.Fatalf("Sessions: %v", err)
+	}
+	if len(summaries) != 1 || summaries[0].Folder != "work/reports" {
+		t.Fatalf("Sessions = %+v, want the stored folder", summaries)
+	}
+}
+
+// TestNormalizeFolder verifies the path rule the clients and the harness
+// share: spaces around the path and its segments go away, the empty path is
+// the root, and nothing else but a plain hierarchy is accepted.
+func TestNormalizeFolder(t *testing.T) {
+	fits := []struct{ in, want string }{
+		{"", ""},
+		{"work", "work"},
+		{"  work/reports  ", "work/reports"},
+		{"a/b/c", "a/b/c"},
+	}
+	for _, c := range fits {
+		got, err := NormalizeFolder(c.in)
+		if err != nil {
+			t.Fatalf("NormalizeFolder(%q): %v", c.in, err)
+		}
+		if got != c.want {
+			t.Fatalf("NormalizeFolder(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+	for _, bad := range []string{"/work", "work/", "../x", "a//b", ".", "a/./b"} {
+		if _, err := NormalizeFolder(bad); err == nil {
+			t.Fatalf("NormalizeFolder(%q) was accepted, want an error", bad)
+		}
+	}
+}
+
+// TestMovePlacesConversationsInFolders verifies that a conversation can be
+// moved into the folder hierarchy of a store that carries no folders: the
+// harness keeps the placement, the listing shows it, the empty path moves
+// back to the root, and the move needs the conversation and a valid path.
+func TestMovePlacesConversationsInFolders(t *testing.T) {
+	harness, err := New(Config{Name: "greeter", Model: fakeModel{reply: "x"}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx := context.Background()
+	if _, err := harness.Run(ctx, "user-1", "session-1", "one"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if _, err := harness.Run(ctx, "user-1", "session-2", "two"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	folderOf := func(t *testing.T, sessionID string) string {
+		t.Helper()
+		summaries, err := harness.Sessions(ctx, "user-1")
+		if err != nil {
+			t.Fatalf("Sessions: %v", err)
+		}
+		for _, s := range summaries {
+			if s.ID == sessionID {
+				return s.Folder
+			}
+		}
+		t.Fatalf("Sessions lack %q: %+v", sessionID, summaries)
+		return ""
+	}
+
+	if err := harness.Move(ctx, "user-1", "session-1", "work/reports"); err != nil {
+		t.Fatalf("Move: %v", err)
+	}
+	if got := folderOf(t, "session-1"); got != "work/reports" {
+		t.Fatalf("folder = %q, want the placed one", got)
+	}
+	// The other conversation stays at the root.
+	if got := folderOf(t, "session-2"); got != "" {
+		t.Fatalf("folder = %q, want the root", got)
+	}
+
+	// The move needs the conversation and a valid path.
+	if err := harness.Move(ctx, "user-1", "missing", "work"); !errors.Is(err, session.ErrNotFound) {
+		t.Fatalf("Move = %v, want ErrNotFound", err)
+	}
+	if err := harness.Move(ctx, "user-1", "session-1", "../x"); err == nil {
+		t.Fatal("expected an error for a path that leaves the hierarchy")
+	}
+
+	// Back to the root.
+	if err := harness.Move(ctx, "user-1", "session-1", ""); err != nil {
+		t.Fatalf("Move: %v", err)
+	}
+	if got := folderOf(t, "session-1"); got != "" {
+		t.Fatalf("folder = %q, want the root", got)
 	}
 }
