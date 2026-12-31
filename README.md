@@ -506,7 +506,8 @@ assets — that talks to the API same-origin, so there are no CORS concerns.
   targets itself. Legacy binary `.ppt`/`.doc` cannot be read by a browser and
   say so. Every file has a download button, and the panel refreshes after
   every turn. The workspace panel resizes by dragging its left edge; the
-  width is remembered.
+  navigation column resizes the same way, by dragging its right edge; both
+  widths are remembered.
 - **Settings (⚙).** The gear opens a dialog with three sections, each saying
   what it holds. *Account* shows who you are acting as — the user id, or,
   behind Kratos sign-in, the signed-in identity with its sign-in and sign-out

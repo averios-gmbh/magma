@@ -56,8 +56,8 @@
 
   /* the navigation bar: the charcoal column on the left */
   #nav{
-    width:256px;flex:0 0 auto;background:var(--charcoal);color:#fff;
-    display:flex;flex-direction:column;height:100%;
+    width:var(--panel-w,256px);flex:0 0 auto;background:var(--charcoal);color:#fff;
+    display:flex;flex-direction:column;height:100%;position:relative;
   }
   .nav-brand{
     height:64px;flex:0 0 auto;display:flex;align-items:center;gap:12px;
@@ -123,6 +123,7 @@
   /* narrow screens: the navigation shrinks to its icons */
   @media (max-width:860px){
     #nav{width:64px}
+    #nav .side-resizer{display:none}
     .nav-brand{padding:0 14px}
     .nav-brand-text,.nav-section,.nav-item span,.nav-foot{display:none}
     .nav-item{justify-content:center;padding:10px}
@@ -226,7 +227,7 @@
      right edge; the conversations live in the navigation bar */
   #content{flex:1;min-height:0;display:flex;overflow:hidden}
   #files{
-    width:280px;flex:0 0 auto;background:var(--panel);
+    width:var(--panel-w,280px);flex:0 0 auto;background:var(--panel);
     display:flex;flex-direction:column;overflow:hidden;position:relative;
     border-left:1px solid var(--border);
   }
@@ -276,7 +277,10 @@
   #nav-sessions .f-arrow{font-size:10px;width:10px;flex:none;color:rgba(255,255,255,.45)}
   #nav-sessions .f-name{font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   #nav-sessions .f-count{font-size:11px;color:rgba(255,255,255,.4);margin-left:auto;flex:none}
-  #nav-sessions .folder-children{list-style:none;margin:1px 0 1px 14px;padding:0;display:flex;flex-direction:column;gap:1px}
+  /* the conversations of a folder indent like the directories of the files
+     panel — the same step, the same guideline — in a tone the charcoal
+     column can carry */
+  #nav-sessions .folder-children{list-style:none;margin:1px 0 1px 22px;padding:0 0 0 14px;border-left:1px solid rgba(255,255,255,.12);display:flex;flex-direction:column;gap:1px}
   #nav-sessions .folder-children.folded{display:none}
   #nav-sessions .nav-hint{padding:6px 12px;font-size:12px;color:rgba(255,255,255,.45)}
   .s-title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -565,6 +569,7 @@
           </span>
         </div>
       </div>
+      <div class="side-resizer" data-width-key="ca_nav_w" data-width-min="180" data-width-max="480" title="Drag to resize"></div>
     </aside>
 
     <div id="main-col">
@@ -633,7 +638,7 @@
       </div>
       <div class="panel-foot">Drag files here to upload · drag a row onto a folder to move it · right-click a row for actions</div>
       <div id="drop-overlay">Drop files here to upload<br>into this session's workspace</div>
-      <div class="side-resizer" title="Drag to resize"></div>
+      <div class="side-resizer" data-width-key="ca_sidebar_w" data-width-min="180" data-width-max="900" title="Drag to resize"></div>
     </aside>
     </div><!-- /content -->
     </div><!-- /main-col -->
@@ -3378,45 +3383,55 @@ function initFilesDropZone(){
   window.addEventListener("drop", (e) => e.preventDefault());
 }
 
-// --- resizable workspace ---------------------------------------------------------
-// The files panel on the right edge resizes from its left strip, and the
-// width is kept in localStorage.
-const SIDEBAR_WIDTH_KEY = "ca_sidebar_w";
+// --- resizable panels ---------------------------------------------------------
+// The navigation bar on the left edge resizes from its right strip, the
+// files panel on the right edge from its left strip. Each handle names its
+// localStorage key and its bounds; the way its panel grows follows the edge
+// the handle sits on — one on a panel's right edge drags it wider, one on
+// its left edge drags it narrower. The width rides the --panel-w custom
+// property rather than the style, so the narrow-screen rule still wins over
+// a saved width.
 const SIDEBAR_MIN = 180;
 const SIDEBAR_MAX = 900;
 
-function applySidebarWidth(w){
-  document.querySelectorAll("#files").forEach((p) => { p.style.width = w + "px"; });
-}
-
 function initSidebarResize(){
-  const saved = parseInt(localStorage.getItem(SIDEBAR_WIDTH_KEY), 10);
-  if (saved >= SIDEBAR_MIN && saved <= SIDEBAR_MAX) applySidebarWidth(saved);
-
-  let panel = null;
-  let startX = 0;
-  let startW = 0;
   document.querySelectorAll(".side-resizer").forEach((h) => {
+    const panel = h.parentElement;
+    const key = h.dataset.widthKey;
+    const min = parseInt(h.dataset.widthMin, 10) || SIDEBAR_MIN;
+    const max = parseInt(h.dataset.widthMax, 10) || SIDEBAR_MAX;
+    const saved = parseInt(localStorage.getItem(key), 10);
+    if (saved >= min && saved <= max) panel.style.setProperty("--panel-w", saved + "px");
+
+    let active = false;
+    let growsRight = false;
+    let startX = 0;
+    let startW = 0;
     h.addEventListener("pointerdown", (e) => {
-      panel = h.parentElement;
+      // A handle past the middle of its panel sits on its right edge and
+      // grows it to the right; one before the middle sits on the left edge
+      // and shrinks it as it is dragged right.
+      const hr = h.getBoundingClientRect();
+      const pr = panel.getBoundingClientRect();
+      growsRight = hr.left + hr.width / 2 >= pr.left + pr.width / 2;
+      active = true;
       startX = e.clientX;
-      startW = panel.getBoundingClientRect().width;
+      startW = pr.width;
       h.classList.add("active");
       h.setPointerCapture(e.pointerId);
       document.body.style.userSelect = "none";
       e.preventDefault();
     });
     h.addEventListener("pointermove", (e) => {
-      if (!panel) return;
-      // The panel sits on the right edge: it grows to the left, so
-      // dragging right shrinks it.
-      const w = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, startW - (e.clientX - startX)));
-      panel.style.width = w + "px";
+      if (!active) return;
+      const dx = e.clientX - startX;
+      const w = Math.min(max, Math.max(min, startW + (growsRight ? dx : -dx)));
+      panel.style.setProperty("--panel-w", w + "px");
     });
     const stop = () => {
-      if (!panel) return;
-      localStorage.setItem(SIDEBAR_WIDTH_KEY, String(Math.round(panel.getBoundingClientRect().width)));
-      panel = null;
+      if (!active) return;
+      active = false;
+      localStorage.setItem(key, String(Math.round(panel.getBoundingClientRect().width)));
       h.classList.remove("active");
       document.body.style.userSelect = "";
     };
