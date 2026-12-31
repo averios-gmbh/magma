@@ -1628,16 +1628,16 @@ async function loadSessions(){
 }
 
 // directChild places a conversation's folder under prefix: "" when the
-// conversation belongs to prefix itself, the next segment when it opens a
-// folder below prefix, null when its folder sits elsewhere in the tree.
+// conversation belongs to prefix itself — the folder equal to prefix, and
+// the root — the next segment when it opens a folder below prefix, null
+// when its folder sits elsewhere in the tree.
 function directChild(folder, prefix){
-  let rest = folder;
-  if (prefix !== ""){
-    if (!folder.startsWith(prefix + "/")) return null;
-    rest = folder.slice(prefix.length + 1);
+  if (prefix === ""){
+    return folder === "" ? "" : folder.split("/")[0];
   }
-  if (rest === "") return "";
-  return rest.split("/")[0];
+  if (folder === prefix) return "";
+  if (!folder.startsWith(prefix + "/")) return null;
+  return folder.slice(prefix.length + 1).split("/")[0];
 }
 
 // renderSessions draws one level of the tree: the folders below prefix, then
@@ -1681,9 +1681,13 @@ function renderSessions(container, sessions, prefix){
   for (const s of own) container.appendChild(sessionRow(s));
 }
 
-// countUnder counts the conversations a folder holds, its subfolders included.
+// countUnder counts the conversations a folder holds, the conversations of
+// the folder itself and those of its subfolders included.
 function countUnder(path){
-  return lastSessions.filter((s) => (s.folder || "").startsWith(path + "/")).length;
+  return lastSessions.filter((s) => {
+    const f = s.folder || "";
+    return f === path || f.startsWith(path + "/");
+  }).length;
 }
 
 // sessionRow is one conversation in the list: its title, its meta line, and
