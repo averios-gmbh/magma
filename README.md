@@ -152,7 +152,7 @@ without a mounted config:
 | `agent.base_url` | `AGENT_BASE_URL` | `http://localhost:8080/v1` |
 | `agent.api_key_env` | `AGENT_API_KEY_ENV` | *(empty)* |
 | `agent.instruction` | `AGENT_INSTRUCTION` | *(built-in prompt)* |
-| `agent.max_steps` | `AGENT_MAX_STEPS` | `16` |
+| `agent.max_steps` | `AGENT_MAX_STEPS` | `16` (`32` in config.yaml) |
 | `agent.max_context_tokens` | `AGENT_MAX_CONTEXT_TOKENS` | `16384` |
 | `agent.turn_timeout_s` | `AGENT_TURN_TIMEOUT_S` | `600` |
 | `tools.workspace_root` | `TOOLS_WORKSPACE_ROOT` | `./workspace` (`/workspace` in the image) |

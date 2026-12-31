@@ -36,8 +36,12 @@ agent:
   # The environment variable holding the API key. Empty for a local endpoint
   # that needs no key.
   api_key_env: ""
-  # Cap on the model calls of one turn. Zero means the harness default (16).
-  max_steps: 16
+  # Cap on the model calls of one turn. On the last call a turn may make, the
+  # model is told the turn ends and — if the task is unfinished — asked to
+  # offer continuing: the user's answer resumes the work in a new turn with a
+  # fresh budget, so a long task survives the cap as a question. Zero means
+  # the harness default (16).
+  max_steps: 32
   # Token budget of the prompt sent to the model. When a conversation grows
   # past it, the tool payloads are capped and the oldest turns are dropped
   # whole before the call, so the endpoint never sees a request too large

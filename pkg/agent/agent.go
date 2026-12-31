@@ -58,7 +58,9 @@ type Config struct {
 	SessionService session.Service
 	// MaxSteps caps the model calls of one turn. A tool loop that never
 	// finishes otherwise runs until the model stops; the cap ends the turn
-	// with a short note instead. Zero means the default (16).
+	// instead — on the last call it is allowed to make, the model is told the
+	// turn ends and asked to offer continuing, and past the cap the turn ends
+	// with a short note. Zero means the default (16).
 	MaxSteps int
 	// MaxContextTokens is the token budget of the prompt sent to the model.
 	// A conversation that outgrows it is trimmed before the call: the tool
@@ -103,10 +105,21 @@ func (s *stepCounter) forget(id string) {
 
 const defaultMaxSteps = 16
 
-// stepLimitExceeded is the answer a turn gets when it hits the step cap: the
-// model or a tool kept going without finishing.
+// lastStepNudge is what the harness adds to the system instruction of the last
+// model call a turn is allowed to make: the turn ends after this reply, so the
+// model is told to wrap up by summarising the work and asking the user whether
+// to continue, instead of starting tool work it cannot finish. The user's
+// answer opens a new turn, which resumes the session with a fresh step budget.
+const lastStepNudge = "This is the last model call the turn is allowed to make: the harness " +
+	"ends the turn after this reply. Do not start new tool work. If the task is unfinished, " +
+	"answer with a short summary of what is done and what remains, and ask the user whether " +
+	"to continue."
+
+// stepLimitExceeded is the answer a turn gets when it hits the step cap
+// despite the nudge: the model kept working without finishing. The note names
+// the way out — the user says continue, and a new turn resumes the work.
 const stepLimitExceeded = "I stopped after too many steps without reaching an answer. " +
-	"Please ask a more specific question."
+	"If the task is unfinished, say \"continue\" and I will pick it up where I left off."
 
 // New builds the harness. It does not call the model; that happens on Run.
 func New(config Config) (*Harness, error) {
@@ -130,15 +143,24 @@ func New(config Config) (*Harness, error) {
 		maxSteps = defaultMaxSteps
 	}
 	steps := &stepCounter{counts: map[string]int{}}
-	// A tool loop that never finishes would keep calling the model; the cap
-	// answers the turn with a short note instead of running forever.
-	limit := func(ctx adkagent.CallbackContext, _ *model.LLMRequest) (*model.LLMResponse, error) {
-		if steps.increment(ctx.InvocationID()) > maxSteps {
+	// The step cap guards a tool loop that never finishes, and it does so in
+	// two beats. On the last call the turn is still allowed to make, it adds
+	// a nudge to the request: the model learns the turn ends after this reply
+	// and, if the task is unfinished, wraps up by asking the user whether to
+	// continue — a new turn resumes the work with a fresh budget. On the call
+	// past the cap, when the model ignored the nudge and kept working, the
+	// turn ends with the note instead of running forever.
+	limit := func(ctx adkagent.CallbackContext, req *model.LLMRequest) (*model.LLMResponse, error) {
+		step := steps.increment(ctx.InvocationID())
+		if step > maxSteps {
 			return &model.LLMResponse{
 				Content:      genai.NewContentFromText(stepLimitExceeded, genai.RoleModel),
 				TurnComplete: true,
 				FinishReason: genai.FinishReasonStop,
 			}, nil
+		}
+		if step == maxSteps {
+			appendNudge(req)
 		}
 		return nil, nil
 	}
@@ -179,6 +201,29 @@ func New(config Config) (*Harness, error) {
 		return nil, fmt.Errorf("agent: build the runner: %w", err)
 	}
 	return &Harness{runner: run, app: app, sessions: sessions, steps: steps}, nil
+}
+
+// appendNudge adds the last-step nudge to the system instruction of one
+// request, copying the instruction so nothing is edited in place. Every model
+// call builds its request fresh, so the addition lives on that call alone: it
+// never reaches the events the session stores, and the next turn is built
+// without it.
+func appendNudge(req *model.LLMRequest) {
+	if req == nil {
+		return
+	}
+	if req.Config == nil {
+		req.Config = &genai.GenerateContentConfig{}
+	}
+	if req.Config.SystemInstruction == nil {
+		req.Config.SystemInstruction = genai.NewContentFromText(lastStepNudge, genai.RoleUser)
+		return
+	}
+	instruction := req.Config.SystemInstruction
+	parts := make([]*genai.Part, 0, len(instruction.Parts)+1)
+	parts = append(parts, instruction.Parts...)
+	parts = append(parts, genai.NewPartFromText(lastStepNudge))
+	req.Config.SystemInstruction = &genai.Content{Role: instruction.Role, Parts: parts}
 }
 
 // App returns the name the sessions are grouped under.
