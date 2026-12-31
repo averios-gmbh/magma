@@ -19,7 +19,7 @@ container, or as a service next to any OpenAI-compatible model endpoint.
                        │   POST /chat          a turn, the reply     │
                        │   POST /chat/stream   a turn, SSE events    │
                        │   GET  /sessions      conversations         │
-                       │   GET/DELETE /chat/:session                 │
+                       │   GET/PATCH/DELETE /chat/:session          │
                        │   /files              upload, list, download│
                        └───────────────┬─────────────────────────────┘
                                        │ Run / RunEvents
@@ -219,6 +219,7 @@ local-use default) takes none. See *Auth*.
 | `POST` | `/api/v1/chat/stream` | One turn, streamed as server-sent events |
 | `GET` | `/api/v1/sessions` | List the user's conversations (`?user_id=`) |
 | `GET` | `/api/v1/chat/:session` | Transcript (`?user_id=`, `?until=`) |
+| `PATCH` | `/api/v1/chat/:session` | Rename a conversation (body: `title`, `user_id`) |
 | `DELETE` | `/api/v1/chat/:session` | Remove a conversation |
 | `POST` | `/api/v1/files` | Upload files into the user's workspace (`?user_id=`, `?path=`, `?owner=`) |
 | `GET` | `/api/v1/files` | List the workspace's files (`?user_id=`) |
@@ -465,7 +466,8 @@ assets — that talks to the API same-origin, so there are no CORS concerns.
 - **Sessions.** Keep the current `session_id` to continue a conversation, start a
   fresh one with *New chat*, or pick a past conversation under *Sessions* in
   the navigation bar (title, entry count, time) to load its transcript; a
-  right-click deletes one. The last
+  right-click renames or deletes one — the name set there stands in place of
+  the first turn's text in the list. The last
   session is remembered per browser, so reloading resumes the conversation
   automatically. With `sessions.mongo_uri` set, the list survives a restart,
   and reopening a conversation continues it in the same session — the agent

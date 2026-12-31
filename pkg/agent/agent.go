@@ -77,6 +77,7 @@ type Harness struct {
 	app      string
 	sessions session.Service
 	steps    *stepCounter
+	titles   *titleStore
 }
 
 // stepCounter counts the model calls of one invocation, so the harness can cap
@@ -200,7 +201,7 @@ func New(config Config) (*Harness, error) {
 	if err != nil {
 		return nil, fmt.Errorf("agent: build the runner: %w", err)
 	}
-	return &Harness{runner: run, app: app, sessions: sessions, steps: steps}, nil
+	return &Harness{runner: run, app: app, sessions: sessions, steps: steps, titles: newTitleStore()}, nil
 }
 
 // appendNudge adds the last-step nudge to the system instruction of one
@@ -313,7 +314,8 @@ type SessionSummary struct {
 
 // SessionCatalog is the optional part of a session store that carries a title
 // per conversation and lists them cheaply. The Mongo store implements it; the
-// harness falls back to List and Get when a store does not.
+// harness falls back to List and Get when a store does not, and keeps the
+// names it is given in-process (see titleStore).
 type SessionCatalog interface {
 	Summaries(ctx context.Context, appName, userID string) ([]SessionSummary, error)
 	SetTitle(ctx context.Context, appName, userID, sessionID, title string) error
@@ -402,20 +404,39 @@ func (h *Harness) Sessions(ctx context.Context, userID string) ([]SessionSummary
 		}
 		summaries = append(summaries, summaryOf(full.Session))
 	}
+	// A store without titles keeps its names in the harness; they stand in
+	// place of the title derived from the first turn.
+	for i := range summaries {
+		if named := h.titles.get(userID, summaries[i].ID); named != "" {
+			summaries[i].Title = named
+		}
+	}
 	sort.SliceStable(summaries, func(i, j int) bool {
 		return summaries[i].UpdatedAt.After(summaries[j].UpdatedAt)
 	})
 	return summaries, nil
 }
 
-// Rename sets the title of a conversation. The store has to carry titles.
+// Rename sets the name of a conversation. A store that carries titles keeps
+// the name itself; one that carries none — the in-memory store — keeps it in
+// the harness, for as long as the harness lives, like the conversations
+// themselves. The conversation has to exist: a name for nothing is a mistake
+// worth reporting, not a silent no-op.
 func (h *Harness) Rename(ctx context.Context, userID, sessionID, title string) error {
 	if userID == "" || sessionID == "" {
 		return errors.New("agent: userID and sessionID are required")
 	}
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return errors.New("agent: a title is required")
+	}
+	if _, err := h.load(ctx, userID, sessionID); err != nil {
+		return err
+	}
 	catalog, ok := h.sessions.(SessionCatalog)
 	if !ok {
-		return errors.New("agent: the session store does not carry titles")
+		h.titles.set(userID, sessionID, title)
+		return nil
 	}
 	return catalog.SetTitle(ctx, h.app, userID, sessionID, title)
 }
@@ -425,7 +446,42 @@ func (h *Harness) Delete(ctx context.Context, userID, sessionID string) error {
 	if userID == "" || sessionID == "" {
 		return errors.New("agent: userID and sessionID are required")
 	}
+	h.titles.forget(userID, sessionID)
 	return h.sessions.Delete(ctx, &session.DeleteRequest{AppName: h.app, UserID: userID, SessionID: sessionID})
+}
+
+// titleStore keeps the names of conversations a session store cannot carry
+// them itself — the in-memory one — for as long as the harness lives. It is
+// keyed by user and session, like the conversations are.
+type titleStore struct {
+	mu     sync.Mutex
+	titles map[string]string
+}
+
+func newTitleStore() *titleStore {
+	return &titleStore{titles: map[string]string{}}
+}
+
+func titleKey(userID, sessionID string) string {
+	return userID + "\x00" + sessionID
+}
+
+func (s *titleStore) set(userID, sessionID, title string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.titles[titleKey(userID, sessionID)] = title
+}
+
+func (s *titleStore) get(userID, sessionID string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.titles[titleKey(userID, sessionID)]
+}
+
+func (s *titleStore) forget(userID, sessionID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.titles, titleKey(userID, sessionID))
 }
 
 // Fork copies a conversation up to a point into a new one and returns its id.

@@ -261,6 +261,11 @@
   }
   #nav-sessions .s-title{font-size:13px;font-weight:500}
   #nav-sessions .s-meta{font-size:11px;color:rgba(255,255,255,.45)}
+  #nav-sessions .rename-input{
+    width:100%;box-sizing:border-box;font-size:13px;font-weight:500;color:#fff;
+    background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.3);
+    border-radius:4px;padding:2px 6px;outline:none;
+  }
   #nav-sessions .nav-hint{padding:6px 12px;font-size:12px;color:rgba(255,255,255,.45)}
   .s-title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .s-meta{font-size:12px;color:var(--muted);margin-top:2px}
@@ -1609,6 +1614,7 @@ async function loadSessions(){
       li.addEventListener("contextmenu", (e) => {
         e.preventDefault();
         showContextMenu(e.clientX, e.clientY, [
+          { label: "✏️ Rename", action: () => renameSession(s.id, s.title || s.id) },
           { label: "🗑 Delete", action: () => deleteSession(s.id, s.title || s.id), danger: true },
         ]);
       });
@@ -1682,6 +1688,60 @@ function deleteSession(sessionId, title){
         });
     })
     .catch((e) => toast("Could not delete the conversation: " + e.message, true));
+}
+
+// renameSession renames a conversation through PATCH /chat/:session: the row's
+// title becomes an input, Enter or leaving the row commits the name, Escape
+// puts it back. The sub-list refreshes afterwards, like after a delete.
+function renameSession(sessionId, current){
+  const list = $("nav-sessions");
+  let row = null;
+  for (const child of list.children){
+    if (child.dataset && child.dataset.id === sessionId) row = child;
+  }
+  if (!row) return;
+  const titleEl = row.querySelector(".s-title");
+  if (!titleEl) return;
+
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "rename-input";
+  input.value = current;
+  titleEl.replaceWith(input);
+  input.focus();
+  input.select();
+
+  let settled = false;
+  const finish = (commit) => {
+    if (settled) return;
+    settled = true;
+    const title = input.value.trim();
+    if (!commit || !title || title === current){
+      loadSessions(); // the row goes back as it was
+      return;
+    }
+    fetch(API + "/chat/" + encodeURIComponent(sessionId), {
+      method: "PATCH",
+      headers: authHeaders(),
+      body: JSON.stringify({ title: title, user_id: getUser() }),
+    })
+      .then(async (resp) => {
+        if (resp.ok) return;
+        let detail = "HTTP " + resp.status;
+        try {
+          const j = await resp.json();
+          if (j && j.error) detail = j.error;
+        } catch (e){}
+        throw new Error(detail);
+      })
+      .catch((e) => toast("Could not rename the conversation: " + e.message, true))
+      .finally(() => loadSessions());
+  };
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter"){ e.preventDefault(); finish(true); }
+    else if (e.key === "Escape"){ e.preventDefault(); finish(false); }
+  });
+  input.addEventListener("blur", () => finish(true));
 }
 
 // resumeLastSession picks up where this browser left off: if it remembers a

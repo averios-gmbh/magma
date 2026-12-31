@@ -29,6 +29,8 @@ type Runner interface {
 	// Transcript returns every entry of a conversation up to a point, tool
 	// calls and results included.
 	Transcript(ctx context.Context, userID, sessionID, until string) ([]agent.Message, error)
+	// Rename sets the name of a conversation.
+	Rename(ctx context.Context, userID, sessionID, title string) error
 	// Delete removes a conversation.
 	Delete(ctx context.Context, userID, sessionID string) error
 }
@@ -55,6 +57,14 @@ type chatResponse struct {
 	Metrics   metricsResponse `json:"metrics"`
 }
 
+// renameRequest is the body of a rename.
+type renameRequest struct {
+	// Title is the new name of the conversation.
+	Title string `json:"title"`
+	// UserID keys the conversation. Empty means DefaultUser.
+	UserID string `json:"user_id"`
+}
+
 // sessionsResponse lists the conversations of a user.
 type sessionsResponse struct {
 	Sessions []agent.SessionSummary `json:"sessions"`
@@ -72,6 +82,7 @@ type transcriptResponse struct {
 //	POST   /chat/stream         a turn, streamed as server-sent events
 //	GET    /sessions            the conversations of the user
 //	GET    /chat/:session       the transcript (?,until= a point)
+//	PATCH  /chat/:session       rename the conversation (body: title, user_id)
 //	DELETE /chat/:session       remove a conversation
 //
 // turnTimeout bounds one turn even when a model call or a tool hangs.
@@ -83,6 +94,7 @@ func RegisterChat(group *gin.RouterGroup, runner Runner, turnTimeout time.Durati
 	group.POST("/chat/stream", handleStream(runner, turnTimeout))
 	group.GET("/sessions", handleSessions(runner))
 	group.GET("/chat/:session", handleTranscript(runner))
+	group.PATCH("/chat/:session", handleRename(runner))
 	group.DELETE("/chat/:session", handleDelete(runner))
 }
 
@@ -174,6 +186,40 @@ func handleTranscript(runner Runner) gin.HandlerFunc {
 			return
 		}
 		c.JSON(http.StatusOK, transcriptResponse{SessionID: sessionID, Messages: messages})
+	}
+}
+
+// handleRename sets the name of a conversation. The title rides in the body,
+// like the message of a turn; the conversation the service does not know
+// answers with not found.
+func handleRename(runner Runner) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		sessionID := c.Param("session")
+		if sessionID == "" {
+			abort(c, http.StatusBadRequest, "session_id is required")
+			return
+		}
+		var req renameRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			abort(c, http.StatusBadRequest, err.Error())
+			return
+		}
+		title := strings.TrimSpace(req.Title)
+		if title == "" {
+			abort(c, http.StatusBadRequest, "title is required")
+			return
+		}
+		userID := effectiveUser(c, req.UserID)
+
+		if err := runner.Rename(c.Request.Context(), userID, sessionID, title); err != nil {
+			if errors.Is(err, session.ErrNotFound) {
+				abort(c, http.StatusNotFound, "the conversation does not exist")
+				return
+			}
+			abort(c, http.StatusBadGateway, err.Error())
+			return
+		}
+		c.Status(http.StatusNoContent)
 	}
 }
 

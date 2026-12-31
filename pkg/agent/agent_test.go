@@ -2,12 +2,16 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"iter"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	adkagent "google.golang.org/adk/agent"
 	"google.golang.org/adk/model"
+	"google.golang.org/adk/session"
 	"google.golang.org/adk/tool"
 	"google.golang.org/adk/tool/functiontool"
 	"google.golang.org/genai"
@@ -261,5 +265,148 @@ func TestTheNudgeDoesNotLeakIntoTheNextTurn(t *testing.T) {
 	}
 	if strings.Contains(model.instructions[2], "whether to continue") {
 		t.Fatalf("the second turn carries the nudge of the first: %q", model.instructions[2])
+	}
+}
+
+// TestRenameKeepsTheNameForAStoreWithoutTitles verifies that a conversation
+// can be renamed even when the session store carries no titles: the harness
+// keeps the name, and the listing shows it in place of the title derived
+// from the first turn.
+func TestRenameKeepsTheNameForAStoreWithoutTitles(t *testing.T) {
+	harness, err := New(Config{
+		Name:  "greeter",
+		Model: fakeModel{reply: "hallo"},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx := context.Background()
+	if _, err := harness.Run(ctx, "user-1", "session-1", "the first message"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	// Before the rename, the title is the first turn's text.
+	summaries, err := harness.Sessions(ctx, "user-1")
+	if err != nil {
+		t.Fatalf("Sessions: %v", err)
+	}
+	if len(summaries) != 1 || summaries[0].Title != "the first message" {
+		t.Fatalf("Sessions = %+v, want the derived title", summaries)
+	}
+
+	if err := harness.Rename(ctx, "user-1", "session-1", " My conversation "); err != nil {
+		t.Fatalf("Rename: %v", err)
+	}
+	summaries, err = harness.Sessions(ctx, "user-1")
+	if err != nil {
+		t.Fatalf("Sessions: %v", err)
+	}
+	if len(summaries) != 1 || summaries[0].Title != "My conversation" {
+		t.Fatalf("Sessions = %+v, want the trimmed renamed title", summaries)
+	}
+
+	// The name survives further turns.
+	if _, err := harness.Run(ctx, "user-1", "session-1", "another turn"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	summaries, err = harness.Sessions(ctx, "user-1")
+	if err != nil {
+		t.Fatalf("Sessions: %v", err)
+	}
+	if len(summaries) != 1 || summaries[0].Title != "My conversation" {
+		t.Fatalf("Sessions = %+v, want the name to survive", summaries)
+	}
+}
+
+// TestRenameRequiresTheConversation verifies that renaming reports a
+// conversation the service does not know, and refuses an empty name.
+func TestRenameRequiresTheConversation(t *testing.T) {
+	harness, err := New(Config{Name: "greeter", Model: fakeModel{reply: "x"}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx := context.Background()
+
+	if err := harness.Rename(ctx, "user-1", "missing", "a name"); !errors.Is(err, session.ErrNotFound) {
+		t.Fatalf("Rename = %v, want ErrNotFound", err)
+	}
+	if _, err := harness.Run(ctx, "user-1", "session-1", "hi"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if err := harness.Rename(ctx, "user-1", "session-1", "   "); err == nil {
+		t.Fatal("expected an error for an empty title")
+	}
+	if err := harness.Rename(ctx, "user-1", "session-1", "named"); err != nil {
+		t.Fatalf("Rename: %v", err)
+	}
+	if err := harness.Delete(ctx, "user-1", "session-1"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	summaries, err := harness.Sessions(ctx, "user-1")
+	if err != nil {
+		t.Fatalf("Sessions: %v", err)
+	}
+	if len(summaries) != 0 {
+		t.Fatalf("Sessions = %+v, want the conversation gone", summaries)
+	}
+}
+
+// titledStore is a session store that carries titles: it wraps the in-memory
+// service and remembers the names it is given.
+type titledStore struct {
+	session.Service
+	mu     sync.Mutex
+	titles map[string]string
+}
+
+func (s *titledStore) Summaries(_ context.Context, _, _ string) ([]SessionSummary, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	title, ok := s.titles["session-1"]
+	if !ok {
+		return []SessionSummary{}, nil
+	}
+	return []SessionSummary{{ID: "session-1", Title: title, UpdatedAt: time.Now()}}, nil
+}
+
+func (s *titledStore) SetTitle(_ context.Context, _, _, sessionID, title string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.titles[sessionID] = title
+	return nil
+}
+
+// TestRenameGoesToAStoreThatCarriesTitles verifies that a store with titles
+// keeps the name itself: the harness hands it over, and the listing comes
+// back from the store.
+func TestRenameGoesToAStoreThatCarriesTitles(t *testing.T) {
+	store := &titledStore{Service: session.InMemoryService(), titles: map[string]string{}}
+	harness, err := New(Config{
+		Name:           "greeter",
+		Model:          fakeModel{reply: "x"},
+		SessionService: store,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx := context.Background()
+	if _, err := harness.Run(ctx, "user-1", "session-1", "hi"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if err := harness.Rename(ctx, "user-1", "session-1", "Named"); err != nil {
+		t.Fatalf("Rename: %v", err)
+	}
+	store.mu.Lock()
+	stored := store.titles["session-1"]
+	store.mu.Unlock()
+	if stored != "Named" {
+		t.Fatalf("the store holds %q, want the name it was given", stored)
+	}
+	summaries, err := harness.Sessions(ctx, "user-1")
+	if err != nil {
+		t.Fatalf("Sessions: %v", err)
+	}
+	if len(summaries) != 1 || summaries[0].Title != "Named" {
+		t.Fatalf("Sessions = %+v, want the stored name", summaries)
 	}
 }
