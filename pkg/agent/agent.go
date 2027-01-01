@@ -58,8 +58,17 @@ type Config struct {
 	SessionService session.Service
 	// MaxSteps caps the model calls of one turn. A tool loop that never
 	// finishes otherwise runs until the model stops; the cap ends the turn
-	// with a short note instead. Zero means the default (16).
+	// instead — on the last call it is allowed to make, the model is told the
+	// turn ends and asked to offer continuing, and past the cap the turn ends
+	// with a short note. Zero means the default (16).
 	MaxSteps int
+	// MaxContextTokens is the token budget of the prompt sent to the model.
+	// A conversation that outgrows it is trimmed before the call: the tool
+	// payloads are capped first, then the oldest turns are dropped whole, so
+	// the endpoint never sees a request too large for its context window.
+	// Zero means the harness default (DefaultMaxContextTokens); a negative
+	// value disables the trimming and sends the whole history as it is.
+	MaxContextTokens int
 }
 
 // Harness runs one agent.
@@ -68,6 +77,7 @@ type Harness struct {
 	app      string
 	sessions session.Service
 	steps    *stepCounter
+	metas    *metaStore
 }
 
 // stepCounter counts the model calls of one invocation, so the harness can cap
@@ -96,10 +106,21 @@ func (s *stepCounter) forget(id string) {
 
 const defaultMaxSteps = 16
 
-// stepLimitExceeded is the answer a turn gets when it hits the step cap: the
-// model or a tool kept going without finishing.
+// lastStepNudge is what the harness adds to the system instruction of the last
+// model call a turn is allowed to make: the turn ends after this reply, so the
+// model is told to wrap up by summarising the work and asking the user whether
+// to continue, instead of starting tool work it cannot finish. The user's
+// answer opens a new turn, which resumes the session with a fresh step budget.
+const lastStepNudge = "This is the last model call the turn is allowed to make: the harness " +
+	"ends the turn after this reply. Do not start new tool work. If the task is unfinished, " +
+	"answer with a short summary of what is done and what remains, and ask the user whether " +
+	"to continue."
+
+// stepLimitExceeded is the answer a turn gets when it hits the step cap
+// despite the nudge: the model kept working without finishing. The note names
+// the way out — the user says continue, and a new turn resumes the work.
 const stepLimitExceeded = "I stopped after too many steps without reaching an answer. " +
-	"Please ask a more specific question."
+	"If the task is unfinished, say \"continue\" and I will pick it up where I left off."
 
 // New builds the harness. It does not call the model; that happens on Run.
 func New(config Config) (*Harness, error) {
@@ -123,17 +144,39 @@ func New(config Config) (*Harness, error) {
 		maxSteps = defaultMaxSteps
 	}
 	steps := &stepCounter{counts: map[string]int{}}
-	// A tool loop that never finishes would keep calling the model; the cap
-	// answers the turn with a short note instead of running forever.
-	limit := func(ctx adkagent.CallbackContext, _ *model.LLMRequest) (*model.LLMResponse, error) {
-		if steps.increment(ctx.InvocationID()) > maxSteps {
+	// The step cap guards a tool loop that never finishes, and it does so in
+	// two beats. On the last call the turn is still allowed to make, it adds
+	// a nudge to the request: the model learns the turn ends after this reply
+	// and, if the task is unfinished, wraps up by asking the user whether to
+	// continue — a new turn resumes the work with a fresh budget. On the call
+	// past the cap, when the model ignored the nudge and kept working, the
+	// turn ends with the note instead of running forever.
+	limit := func(ctx adkagent.CallbackContext, req *model.LLMRequest) (*model.LLMResponse, error) {
+		step := steps.increment(ctx.InvocationID())
+		if step > maxSteps {
 			return &model.LLMResponse{
 				Content:      genai.NewContentFromText(stepLimitExceeded, genai.RoleModel),
 				TurnComplete: true,
 				FinishReason: genai.FinishReasonStop,
 			}, nil
 		}
+		if step == maxSteps {
+			appendNudge(req)
+		}
 		return nil, nil
+	}
+
+	// A conversation that outgrows the model's context window would have its
+	// turns refused by the endpoint; the trimmer keeps the prompt within the
+	// budget. Zero takes the default; a negative budget sends the history as
+	// it is.
+	budget := config.MaxContextTokens
+	if budget == 0 {
+		budget = DefaultMaxContextTokens
+	}
+	callbacks := []llmagent.BeforeModelCallback{limit}
+	if budget > 0 {
+		callbacks = append(callbacks, contextTrimmer{budget: budget}.beforeModel)
 	}
 
 	instance, err := llmagent.New(llmagent.Config{
@@ -143,7 +186,7 @@ func New(config Config) (*Harness, error) {
 		Model:                config.Model,
 		Tools:                config.Tools,
 		Toolsets:             config.Toolsets,
-		BeforeModelCallbacks: []llmagent.BeforeModelCallback{limit},
+		BeforeModelCallbacks: callbacks,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("agent: build the agent: %w", err)
@@ -158,7 +201,30 @@ func New(config Config) (*Harness, error) {
 	if err != nil {
 		return nil, fmt.Errorf("agent: build the runner: %w", err)
 	}
-	return &Harness{runner: run, app: app, sessions: sessions, steps: steps}, nil
+	return &Harness{runner: run, app: app, sessions: sessions, steps: steps, metas: newMetaStore()}, nil
+}
+
+// appendNudge adds the last-step nudge to the system instruction of one
+// request, copying the instruction so nothing is edited in place. Every model
+// call builds its request fresh, so the addition lives on that call alone: it
+// never reaches the events the session stores, and the next turn is built
+// without it.
+func appendNudge(req *model.LLMRequest) {
+	if req == nil {
+		return
+	}
+	if req.Config == nil {
+		req.Config = &genai.GenerateContentConfig{}
+	}
+	if req.Config.SystemInstruction == nil {
+		req.Config.SystemInstruction = genai.NewContentFromText(lastStepNudge, genai.RoleUser)
+		return
+	}
+	instruction := req.Config.SystemInstruction
+	parts := make([]*genai.Part, 0, len(instruction.Parts)+1)
+	parts = append(parts, instruction.Parts...)
+	parts = append(parts, genai.NewPartFromText(lastStepNudge))
+	req.Config.SystemInstruction = &genai.Content{Role: instruction.Role, Parts: parts}
 }
 
 // App returns the name the sessions are grouped under.
@@ -242,16 +308,20 @@ type Message struct {
 type SessionSummary struct {
 	ID        string    `json:"id"`
 	Title     string    `json:"title"`
+	Folder    string    `json:"folder,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
 	Messages  int       `json:"messages"`
 }
 
 // SessionCatalog is the optional part of a session store that carries a title
-// per conversation and lists them cheaply. The Mongo store implements it; the
-// harness falls back to List and Get when a store does not.
+// and a folder per conversation and lists them cheaply. The Mongo store
+// implements it; the harness falls back to List and Get when a store does
+// not, and keeps the names and the folders it is given in-process (see
+// metaStore).
 type SessionCatalog interface {
 	Summaries(ctx context.Context, appName, userID string) ([]SessionSummary, error)
 	SetTitle(ctx context.Context, appName, userID, sessionID, title string) error
+	SetFolder(ctx context.Context, appName, userID, sessionID, folder string) error
 }
 
 // History returns every turn of a conversation, in order, so a client can
@@ -337,22 +407,69 @@ func (h *Harness) Sessions(ctx context.Context, userID string) ([]SessionSummary
 		}
 		summaries = append(summaries, summaryOf(full.Session))
 	}
+	// A store without names and folders keeps them in the harness; they stand
+	// in place of the title derived from the first turn, and they place the
+	// conversation in the folder hierarchy.
+	for i := range summaries {
+		meta := h.metas.get(userID, summaries[i].ID)
+		if meta.Title != "" {
+			summaries[i].Title = meta.Title
+		}
+		if meta.Folder != "" {
+			summaries[i].Folder = meta.Folder
+		}
+	}
 	sort.SliceStable(summaries, func(i, j int) bool {
 		return summaries[i].UpdatedAt.After(summaries[j].UpdatedAt)
 	})
 	return summaries, nil
 }
 
-// Rename sets the title of a conversation. The store has to carry titles.
+// Rename sets the name of a conversation. A store that carries names keeps
+// the name itself; one that carries none — the in-memory store — keeps it in
+// the harness, for as long as the harness lives, like the conversations
+// themselves. The conversation has to exist: a name for nothing is a mistake
+// worth reporting, not a silent no-op.
 func (h *Harness) Rename(ctx context.Context, userID, sessionID, title string) error {
 	if userID == "" || sessionID == "" {
 		return errors.New("agent: userID and sessionID are required")
 	}
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return errors.New("agent: a title is required")
+	}
+	if _, err := h.load(ctx, userID, sessionID); err != nil {
+		return err
+	}
 	catalog, ok := h.sessions.(SessionCatalog)
 	if !ok {
-		return errors.New("agent: the session store does not carry titles")
+		h.metas.setTitle(userID, sessionID, title)
+		return nil
 	}
 	return catalog.SetTitle(ctx, h.app, userID, sessionID, title)
+}
+
+// Move places a conversation in the folder hierarchy: the path names the
+// folder, the empty path the root. Folders are implicit — a path exists while
+// a conversation sits in it, and vanishes with the last one. The path follows
+// NormalizeFolder; the conversation has to exist, like for a rename.
+func (h *Harness) Move(ctx context.Context, userID, sessionID, folder string) error {
+	if userID == "" || sessionID == "" {
+		return errors.New("agent: userID and sessionID are required")
+	}
+	folder, err := NormalizeFolder(folder)
+	if err != nil {
+		return err
+	}
+	if _, err := h.load(ctx, userID, sessionID); err != nil {
+		return err
+	}
+	catalog, ok := h.sessions.(SessionCatalog)
+	if !ok {
+		h.metas.setFolder(userID, sessionID, folder)
+		return nil
+	}
+	return catalog.SetFolder(ctx, h.app, userID, sessionID, folder)
 }
 
 // Delete removes a conversation.
@@ -360,7 +477,83 @@ func (h *Harness) Delete(ctx context.Context, userID, sessionID string) error {
 	if userID == "" || sessionID == "" {
 		return errors.New("agent: userID and sessionID are required")
 	}
+	h.metas.forget(userID, sessionID)
 	return h.sessions.Delete(ctx, &session.DeleteRequest{AppName: h.app, UserID: userID, SessionID: sessionID})
+}
+
+// NormalizeFolder cleans a session folder path: the spaces around the path
+// and its segments are trimmed, and the empty path — the root — is valid. It
+// rejects everything that is not a plain hierarchy: absolute paths, dot
+// segments and empty segments. Clients validate with it and the harness
+// normalizes with it, so both speak the same paths.
+func NormalizeFolder(folder string) (string, error) {
+	folder = strings.TrimSpace(folder)
+	if folder == "" {
+		return "", nil
+	}
+	segments := strings.Split(folder, "/")
+	clean := make([]string, 0, len(segments))
+	for _, segment := range segments {
+		segment = strings.TrimSpace(segment)
+		if segment == "" || segment == "." || segment == ".." {
+			return "", fmt.Errorf("agent: %q is not a valid folder path", folder)
+		}
+		clean = append(clean, segment)
+	}
+	return strings.Join(clean, "/"), nil
+}
+
+// sessionMeta is what a store without names and folders carries itself: the
+// name and the folder of one conversation.
+type sessionMeta struct {
+	Title  string
+	Folder string
+}
+
+// metaStore keeps the names and the folders of conversations a session store
+// cannot carry them itself — the in-memory one — for as long as the harness
+// lives. It is keyed by user and session, like the conversations are.
+type metaStore struct {
+	mu    sync.Mutex
+	metas map[string]sessionMeta
+}
+
+func newMetaStore() *metaStore {
+	return &metaStore{metas: map[string]sessionMeta{}}
+}
+
+func metaKey(userID, sessionID string) string {
+	return userID + "\x00" + sessionID
+}
+
+func (s *metaStore) get(userID, sessionID string) sessionMeta {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.metas[metaKey(userID, sessionID)]
+}
+
+func (s *metaStore) setTitle(userID, sessionID, title string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := metaKey(userID, sessionID)
+	meta := s.metas[key]
+	meta.Title = title
+	s.metas[key] = meta
+}
+
+func (s *metaStore) setFolder(userID, sessionID, folder string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := metaKey(userID, sessionID)
+	meta := s.metas[key]
+	meta.Folder = folder
+	s.metas[key] = meta
+}
+
+func (s *metaStore) forget(userID, sessionID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.metas, metaKey(userID, sessionID))
 }
 
 // Fork copies a conversation up to a point into a new one and returns its id.

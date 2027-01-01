@@ -291,6 +291,7 @@ func applyEnvOverrides(cfg *Configuration) {
 	setString(&cfg.Agent.APIKeyEnv, "AGENT_API_KEY_ENV")
 	setString(&cfg.Agent.Instruction, "AGENT_INSTRUCTION")
 	setInt(&cfg.Agent.MaxSteps, "AGENT_MAX_STEPS")
+	setInt(&cfg.Agent.MaxContextTokens, "AGENT_MAX_CONTEXT_TOKENS")
 	setInt(&cfg.Agent.TurnTimeoutS, "AGENT_TURN_TIMEOUT_S")
 
 	setString(&cfg.Tools.WorkspaceRoot, "TOOLS_WORKSPACE_ROOT")

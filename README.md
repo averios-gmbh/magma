@@ -19,7 +19,7 @@ container, or as a service next to any OpenAI-compatible model endpoint.
                        │   POST /chat          a turn, the reply     │
                        │   POST /chat/stream   a turn, SSE events    │
                        │   GET  /sessions      conversations         │
-                       │   GET/DELETE /chat/:session                 │
+                       │   GET/PATCH/DELETE /chat/:session          │
                        │   /files              upload, list, download│
                        └───────────────┬─────────────────────────────┘
                                        │ Run / RunEvents
@@ -152,7 +152,8 @@ without a mounted config:
 | `agent.base_url` | `AGENT_BASE_URL` | `http://localhost:8080/v1` |
 | `agent.api_key_env` | `AGENT_API_KEY_ENV` | *(empty)* |
 | `agent.instruction` | `AGENT_INSTRUCTION` | *(built-in prompt)* |
-| `agent.max_steps` | `AGENT_MAX_STEPS` | `16` |
+| `agent.max_steps` | `AGENT_MAX_STEPS` | `16` (`32` in config.yaml) |
+| `agent.max_context_tokens` | `AGENT_MAX_CONTEXT_TOKENS` | `16384` |
 | `agent.turn_timeout_s` | `AGENT_TURN_TIMEOUT_S` | `600` |
 | `tools.workspace_root` | `TOOLS_WORKSPACE_ROOT` | `./workspace` (`/workspace` in the image) |
 | `tools.timeout_default_s` | `TOOLS_TIMEOUT_DEFAULT_S` | `60` |
@@ -218,6 +219,7 @@ local-use default) takes none. See *Auth*.
 | `POST` | `/api/v1/chat/stream` | One turn, streamed as server-sent events |
 | `GET` | `/api/v1/sessions` | List the user's conversations (`?user_id=`) |
 | `GET` | `/api/v1/chat/:session` | Transcript (`?user_id=`, `?until=`) |
+| `PATCH` | `/api/v1/chat/:session` | Rename or move a conversation (body: `title`, `folder`, `user_id`) |
 | `DELETE` | `/api/v1/chat/:session` | Remove a conversation |
 | `POST` | `/api/v1/files` | Upload files into the user's workspace (`?user_id=`, `?path=`, `?owner=`) |
 | `GET` | `/api/v1/files` | List the workspace's files (`?user_id=`) |
@@ -464,7 +466,11 @@ assets — that talks to the API same-origin, so there are no CORS concerns.
 - **Sessions.** Keep the current `session_id` to continue a conversation, start a
   fresh one with *New chat*, or pick a past conversation under *Sessions* in
   the navigation bar (title, entry count, time) to load its transcript; a
-  right-click deletes one. The last
+  right-click renames, deletes or moves one into a folder — conversations
+  carry a folder path of their own, the list groups them under 📁 rows that
+  fold away, and the folders are implicit: a path lives while a conversation
+  sits in it. The name set in the menu stands in place of the first turn's
+  text in the list. The last
   session is remembered per browser, so reloading resumes the conversation
   automatically. With `sessions.mongo_uri` set, the list survives a restart,
   and reopening a conversation continues it in the same session — the agent
@@ -500,7 +506,8 @@ assets — that talks to the API same-origin, so there are no CORS concerns.
   targets itself. Legacy binary `.ppt`/`.doc` cannot be read by a browser and
   say so. Every file has a download button, and the panel refreshes after
   every turn. The workspace panel resizes by dragging its left edge; the
-  width is remembered.
+  navigation column resizes the same way, by dragging its right edge; both
+  widths are remembered.
 - **Settings (⚙).** The gear opens a dialog with three sections, each saying
   what it holds. *Account* shows who you are acting as — the user id, or,
   behind Kratos sign-in, the signed-in identity with its sign-in and sign-out

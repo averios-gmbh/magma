@@ -29,6 +29,10 @@ type Runner interface {
 	// Transcript returns every entry of a conversation up to a point, tool
 	// calls and results included.
 	Transcript(ctx context.Context, userID, sessionID, until string) ([]agent.Message, error)
+	// Rename sets the name of a conversation.
+	Rename(ctx context.Context, userID, sessionID, title string) error
+	// Move places a conversation in the folder hierarchy.
+	Move(ctx context.Context, userID, sessionID, folder string) error
 	// Delete removes a conversation.
 	Delete(ctx context.Context, userID, sessionID string) error
 }
@@ -55,6 +59,16 @@ type chatResponse struct {
 	Metrics   metricsResponse `json:"metrics"`
 }
 
+// metaRequest is the body of a session patch: the name and the folder are
+// both optional, at least one has to be given. A nil Folder leaves the folder
+// alone; the empty one moves the conversation to the root.
+type metaRequest struct {
+	Title  *string `json:"title,omitempty"`
+	Folder *string `json:"folder,omitempty"`
+	// UserID keys the conversation. Empty means DefaultUser.
+	UserID string `json:"user_id"`
+}
+
 // sessionsResponse lists the conversations of a user.
 type sessionsResponse struct {
 	Sessions []agent.SessionSummary `json:"sessions"`
@@ -72,6 +86,7 @@ type transcriptResponse struct {
 //	POST   /chat/stream         a turn, streamed as server-sent events
 //	GET    /sessions            the conversations of the user
 //	GET    /chat/:session       the transcript (?,until= a point)
+//	PATCH  /chat/:session       rename or move (body: title, folder, user_id)
 //	DELETE /chat/:session       remove a conversation
 //
 // turnTimeout bounds one turn even when a model call or a tool hangs.
@@ -83,6 +98,7 @@ func RegisterChat(group *gin.RouterGroup, runner Runner, turnTimeout time.Durati
 	group.POST("/chat/stream", handleStream(runner, turnTimeout))
 	group.GET("/sessions", handleSessions(runner))
 	group.GET("/chat/:session", handleTranscript(runner))
+	group.PATCH("/chat/:session", handleMeta(runner))
 	group.DELETE("/chat/:session", handleDelete(runner))
 }
 
@@ -175,6 +191,73 @@ func handleTranscript(runner Runner) gin.HandlerFunc {
 		}
 		c.JSON(http.StatusOK, transcriptResponse{SessionID: sessionID, Messages: messages})
 	}
+}
+
+// handleMeta sets the name and the folder of a conversation. The title and
+// the folder ride in the body, like the message of a turn; at least one has
+// to be given. A path the hierarchy cannot hold answers with a bad request;
+// a conversation the service does not know, with not found.
+func handleMeta(runner Runner) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		sessionID := c.Param("session")
+		if sessionID == "" {
+			abort(c, http.StatusBadRequest, "session_id is required")
+			return
+		}
+		var req metaRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			abort(c, http.StatusBadRequest, err.Error())
+			return
+		}
+		if req.Title == nil && req.Folder == nil {
+			abort(c, http.StatusBadRequest, "title or folder is required")
+			return
+		}
+
+		title := ""
+		if req.Title != nil {
+			title = strings.TrimSpace(*req.Title)
+			if title == "" {
+				abort(c, http.StatusBadRequest, "title is required")
+				return
+			}
+		}
+		folder := ""
+		if req.Folder != nil {
+			clean, err := agent.NormalizeFolder(*req.Folder)
+			if err != nil {
+				abort(c, http.StatusBadRequest, "the folder path is not valid")
+				return
+			}
+			folder = clean
+		}
+
+		userID := effectiveUser(c, req.UserID)
+		ctx := c.Request.Context()
+		if req.Title != nil {
+			if err := runner.Rename(ctx, userID, sessionID, title); err != nil {
+				reportMetaError(c, err)
+				return
+			}
+		}
+		if req.Folder != nil {
+			if err := runner.Move(ctx, userID, sessionID, folder); err != nil {
+				reportMetaError(c, err)
+				return
+			}
+		}
+		c.Status(http.StatusNoContent)
+	}
+}
+
+// reportMetaError maps a meta error to a status: an unknown conversation is
+// not found, anything else a bad gateway.
+func reportMetaError(c *gin.Context, err error) {
+	if errors.Is(err, session.ErrNotFound) {
+		abort(c, http.StatusNotFound, "the conversation does not exist")
+		return
+	}
+	abort(c, http.StatusBadGateway, err.Error())
 }
 
 // handleDelete removes a conversation.

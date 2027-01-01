@@ -56,8 +56,8 @@
 
   /* the navigation bar: the charcoal column on the left */
   #nav{
-    width:256px;flex:0 0 auto;background:var(--charcoal);color:#fff;
-    display:flex;flex-direction:column;height:100%;
+    width:var(--panel-w,256px);flex:0 0 auto;background:var(--charcoal);color:#fff;
+    display:flex;flex-direction:column;height:100%;position:relative;
   }
   .nav-brand{
     height:64px;flex:0 0 auto;display:flex;align-items:center;gap:12px;
@@ -111,6 +111,7 @@
   /* narrow screens: the navigation shrinks to its icons */
   @media (max-width:860px){
     #nav{width:64px}
+    #nav .side-resizer{display:none}
     .nav-brand{padding:0 14px;justify-content:center}
     .nav-brand-logo{display:none}
     .nav-brand-mark{display:block}
@@ -216,7 +217,7 @@
      right edge; the conversations live in the navigation bar */
   #content{flex:1;min-height:0;display:flex;overflow:hidden}
   #files{
-    width:280px;flex:0 0 auto;background:var(--panel);
+    width:var(--panel-w,280px);flex:0 0 auto;background:var(--panel);
     display:flex;flex-direction:column;overflow:hidden;position:relative;
     border-left:1px solid var(--border);
   }
@@ -251,6 +252,26 @@
   }
   #nav-sessions .s-title{font-size:13px;font-weight:500}
   #nav-sessions .s-meta{font-size:11px;color:rgba(255,255,255,.45)}
+  #nav-sessions .rename-input{
+    width:100%;box-sizing:border-box;font-size:13px;font-weight:500;color:#fff;
+    background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.3);
+    border-radius:4px;padding:2px 6px;outline:none;
+  }
+  /* the folder rows of the tree: an arrow, the folder's name, the count of
+     what it holds; the conversations of a folder hang under it */
+  #nav-sessions .folder-item{
+    padding:6px 12px;border-radius:6px;cursor:pointer;display:flex;align-items:center;gap:6px;
+    color:rgba(255,255,255,.85);
+  }
+  #nav-sessions .folder-item:hover{background:rgba(255,255,255,.07);color:#fff}
+  #nav-sessions .f-arrow{font-size:10px;width:10px;flex:none;color:rgba(255,255,255,.45)}
+  #nav-sessions .f-name{font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #nav-sessions .f-count{font-size:11px;color:rgba(255,255,255,.4);margin-left:auto;flex:none}
+  /* the conversations of a folder indent like the directories of the files
+     panel — the same step, the same guideline — in a tone the charcoal
+     column can carry */
+  #nav-sessions .folder-children{list-style:none;margin:1px 0 1px 22px;padding:0 0 0 14px;border-left:1px solid rgba(255,255,255,.12);display:flex;flex-direction:column;gap:1px}
+  #nav-sessions .folder-children.folded{display:none}
   #nav-sessions .nav-hint{padding:6px 12px;font-size:12px;color:rgba(255,255,255,.45)}
   .s-title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .s-meta{font-size:12px;color:var(--muted);margin-top:2px}
@@ -535,6 +556,7 @@
           </span>
         </div>
       </div>
+      <div class="side-resizer" data-width-key="ca_nav_w" data-width-min="180" data-width-max="480" title="Drag to resize"></div>
     </aside>
 
     <div id="main-col">
@@ -603,7 +625,7 @@
       </div>
       <div class="panel-foot">Drag files here to upload · drag a row onto a folder to move it · right-click a row for actions</div>
       <div id="drop-overlay">Drop files here to upload<br>into this session's workspace</div>
-      <div class="side-resizer" title="Drag to resize"></div>
+      <div class="side-resizer" data-width-key="ca_sidebar_w" data-width-min="180" data-width-max="900" title="Drag to resize"></div>
     </aside>
     </div><!-- /content -->
     </div><!-- /main-col -->
@@ -1566,8 +1588,14 @@ function markActiveSession(){
   });
 }
 
-// The conversations are sub-items of the Sessions entry in the navigation
-// bar: the listing renders under it, the current one wears the active mark.
+// The conversations hang under the Sessions entry of the navigation bar in a
+// tree: the folders they carry group them, the root ones stay ungrouped.
+// lastSessions feeds the context menu's folder entries; collapsedFolders
+// remembers which folders the user folded away. The current one wears the
+// active mark.
+let lastSessions = [];
+const collapsedFolders = new Set();
+
 async function loadSessions(){
   const list = $("nav-sessions");
   list.innerHTML = '<li class="nav-hint">Loading…</li>';
@@ -1578,33 +1606,146 @@ async function loadSessions(){
       return;
     }
     const data = await resp.json();
-    const sessions = data.sessions || [];
+    lastSessions = data.sessions || [];
     list.innerHTML = "";
-    if (!sessions.length){
+    if (!lastSessions.length){
       list.innerHTML = '<li class="nav-hint">No conversations yet.</li>';
       return;
     }
-    for (const s of sessions){
-      const li = el("li", "session-item");
-      li.dataset.id = s.id;
-      const when = s.updated_at ? new Date(s.updated_at).toLocaleString() : "";
-      li.innerHTML =
-        '<div class="s-title">' + escapeHtml(s.title || s.id) + "</div>" +
-        '<div class="s-meta">' + (s.messages || 0) + " entries · " + escapeHtml(when) + "</div>";
-      li.addEventListener("click", () => loadTranscript(s.id));
-      // The row's actions live in its right-click menu, like the file rows.
-      li.addEventListener("contextmenu", (e) => {
-        e.preventDefault();
-        showContextMenu(e.clientX, e.clientY, [
-          { label: "🗑 Delete", action: () => deleteSession(s.id, s.title || s.id), danger: true },
-        ]);
-      });
-      list.appendChild(li);
-    }
+    renderSessions(list, lastSessions, "");
     markActiveSession();
   } catch (e){
     list.innerHTML = '<li class="nav-hint">Error: ' + escapeHtml(e.message) + "</li>";
   }
+}
+
+// directChild places a conversation's folder under prefix: "" when the
+// conversation belongs to prefix itself — the folder equal to prefix, and
+// the root — the next segment when it opens a folder below prefix, null
+// when its folder sits elsewhere in the tree.
+function directChild(folder, prefix){
+  if (prefix === ""){
+    return folder === "" ? "" : folder.split("/")[0];
+  }
+  if (folder === prefix) return "";
+  if (!folder.startsWith(prefix + "/")) return null;
+  return folder.slice(prefix.length + 1).split("/")[0];
+}
+
+// renderSessions draws one level of the tree: the folders below prefix, then
+// the conversations of prefix itself. Folders come first, like the
+// directories of the file panel; the conversations keep the order of the
+// listing, the most recent first.
+function renderSessions(container, sessions, prefix){
+  const folders = new Map();
+  const own = [];
+  for (const s of sessions){
+    const child = directChild(s.folder || "", prefix);
+    if (child === null) continue;
+    if (child === ""){
+      own.push(s);
+      continue;
+    }
+    if (!folders.has(child)) folders.set(child, []);
+    folders.get(child).push(s);
+  }
+  for (const name of [...folders.keys()].sort()){
+    const path = prefix ? prefix + "/" + name : name;
+    const row = el("li", "folder-item");
+    row.title = path;
+    const collapsed = collapsedFolders.has(path);
+    row.innerHTML =
+      '<span class="f-arrow">' + (collapsed ? "▸" : "▾") + "</span>" +
+      '<span class="f-name">📁 ' + escapeHtml(name) + "</span>" +
+      '<span class="f-count">' + countUnder(path) + "</span>";
+    const children = el("ul", "folder-children");
+    if (collapsed) children.classList.add("folded");
+    row.addEventListener("click", () => {
+      const nowFolded = children.classList.toggle("folded");
+      if (nowFolded) collapsedFolders.add(path);
+      else collapsedFolders.delete(path);
+      row.querySelector(".f-arrow").textContent = nowFolded ? "▸" : "▾";
+    });
+    container.appendChild(row);
+    container.appendChild(children);
+    renderSessions(children, folders.get(name), path);
+  }
+  for (const s of own) container.appendChild(sessionRow(s));
+}
+
+// countUnder counts the conversations a folder holds, the conversations of
+// the folder itself and those of its subfolders included.
+function countUnder(path){
+  return lastSessions.filter((s) => {
+    const f = s.folder || "";
+    return f === path || f.startsWith(path + "/");
+  }).length;
+}
+
+// sessionRow is one conversation in the list: its title, its meta line, and
+// the right-click menu that carries its actions, like the file rows.
+function sessionRow(s){
+  const li = el("li", "session-item");
+  li.dataset.id = s.id;
+  const when = s.updated_at ? new Date(s.updated_at).toLocaleString() : "";
+  li.innerHTML =
+    '<div class="s-title">' + escapeHtml(s.title || s.id) + "</div>" +
+    '<div class="s-meta">' + (s.messages || 0) + " entries · " + escapeHtml(when) + "</div>";
+  li.addEventListener("click", () => loadTranscript(s.id));
+  li.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    showContextMenu(e.clientX, e.clientY, sessionMenu(s));
+  });
+  return li;
+}
+
+// sessionMenu is the right-click menu of a conversation: the folders it can
+// move to — every folder that exists, the root, and a path of its own —
+// then the rename and the delete.
+function sessionMenu(s){
+  const current = s.folder || "";
+  const items = [];
+  const folders = [...new Set(lastSessions.map((x) => x.folder || "").filter(Boolean))].sort();
+  for (const f of folders){
+    if (f === current) continue;
+    items.push({ label: "📁 Move to " + f, action: () => moveSession(s.id, f) });
+  }
+  if (current !== ""){
+    items.push({ label: "📁 Move to root", action: () => moveSession(s.id, "") });
+  }
+  items.push({
+    label: "📁 Move to folder…",
+    action: () => openNameDialog({
+      title: "Move to folder",
+      value: current,
+      confirmLabel: "Move",
+      onSubmit: (path) => moveSession(s.id, path),
+    }),
+  });
+  items.push({ label: "✏️ Rename", action: () => renameSession(s.id, s.title || s.id) });
+  items.push({ label: "🗑 Delete", action: () => deleteSession(s.id, s.title || s.id), danger: true });
+  return items;
+}
+
+// moveSession places a conversation in a folder through PATCH
+// /chat/:session; the empty path is the root. The list refreshes.
+function moveSession(sessionId, folder){
+  fetch(API + "/chat/" + encodeURIComponent(sessionId), {
+    method: "PATCH",
+    headers: authHeaders(),
+    body: JSON.stringify({ folder: folder, user_id: getUser() }),
+  })
+    .then(async (resp) => {
+      if (resp.ok) return;
+      let detail = "HTTP " + resp.status;
+      try {
+        const j = await resp.json();
+        if (j && j.error) detail = j.error;
+      } catch (e){}
+      throw new Error(detail);
+    })
+    .catch((e) => toast("Could not move the conversation: " + e.message, true))
+    .finally(() => loadSessions());
 }
 
 async function loadTranscript(sessionId){
@@ -1669,6 +1810,60 @@ function deleteSession(sessionId, title){
         });
     })
     .catch((e) => toast("Could not delete the conversation: " + e.message, true));
+}
+
+// renameSession renames a conversation through PATCH /chat/:session: the row's
+// title becomes an input, Enter or leaving the row commits the name, Escape
+// puts it back. The sub-list refreshes afterwards, like after a delete.
+function renameSession(sessionId, current){
+  const list = $("nav-sessions");
+  let row = null;
+  for (const child of list.children){
+    if (child.dataset && child.dataset.id === sessionId) row = child;
+  }
+  if (!row) return;
+  const titleEl = row.querySelector(".s-title");
+  if (!titleEl) return;
+
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "rename-input";
+  input.value = current;
+  titleEl.replaceWith(input);
+  input.focus();
+  input.select();
+
+  let settled = false;
+  const finish = (commit) => {
+    if (settled) return;
+    settled = true;
+    const title = input.value.trim();
+    if (!commit || !title || title === current){
+      loadSessions(); // the row goes back as it was
+      return;
+    }
+    fetch(API + "/chat/" + encodeURIComponent(sessionId), {
+      method: "PATCH",
+      headers: authHeaders(),
+      body: JSON.stringify({ title: title, user_id: getUser() }),
+    })
+      .then(async (resp) => {
+        if (resp.ok) return;
+        let detail = "HTTP " + resp.status;
+        try {
+          const j = await resp.json();
+          if (j && j.error) detail = j.error;
+        } catch (e){}
+        throw new Error(detail);
+      })
+      .catch((e) => toast("Could not rename the conversation: " + e.message, true))
+      .finally(() => loadSessions());
+  };
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter"){ e.preventDefault(); finish(true); }
+    else if (e.key === "Escape"){ e.preventDefault(); finish(false); }
+  });
+  input.addEventListener("blur", () => finish(true));
 }
 
 // resumeLastSession picks up where this browser left off: if it remembers a
@@ -3175,45 +3370,55 @@ function initFilesDropZone(){
   window.addEventListener("drop", (e) => e.preventDefault());
 }
 
-// --- resizable workspace ---------------------------------------------------------
-// The files panel on the right edge resizes from its left strip, and the
-// width is kept in localStorage.
-const SIDEBAR_WIDTH_KEY = "ca_sidebar_w";
+// --- resizable panels ---------------------------------------------------------
+// The navigation bar on the left edge resizes from its right strip, the
+// files panel on the right edge from its left strip. Each handle names its
+// localStorage key and its bounds; the way its panel grows follows the edge
+// the handle sits on — one on a panel's right edge drags it wider, one on
+// its left edge drags it narrower. The width rides the --panel-w custom
+// property rather than the style, so the narrow-screen rule still wins over
+// a saved width.
 const SIDEBAR_MIN = 180;
 const SIDEBAR_MAX = 900;
 
-function applySidebarWidth(w){
-  document.querySelectorAll("#files").forEach((p) => { p.style.width = w + "px"; });
-}
-
 function initSidebarResize(){
-  const saved = parseInt(localStorage.getItem(SIDEBAR_WIDTH_KEY), 10);
-  if (saved >= SIDEBAR_MIN && saved <= SIDEBAR_MAX) applySidebarWidth(saved);
-
-  let panel = null;
-  let startX = 0;
-  let startW = 0;
   document.querySelectorAll(".side-resizer").forEach((h) => {
+    const panel = h.parentElement;
+    const key = h.dataset.widthKey;
+    const min = parseInt(h.dataset.widthMin, 10) || SIDEBAR_MIN;
+    const max = parseInt(h.dataset.widthMax, 10) || SIDEBAR_MAX;
+    const saved = parseInt(localStorage.getItem(key), 10);
+    if (saved >= min && saved <= max) panel.style.setProperty("--panel-w", saved + "px");
+
+    let active = false;
+    let growsRight = false;
+    let startX = 0;
+    let startW = 0;
     h.addEventListener("pointerdown", (e) => {
-      panel = h.parentElement;
+      // A handle past the middle of its panel sits on its right edge and
+      // grows it to the right; one before the middle sits on the left edge
+      // and shrinks it as it is dragged right.
+      const hr = h.getBoundingClientRect();
+      const pr = panel.getBoundingClientRect();
+      growsRight = hr.left + hr.width / 2 >= pr.left + pr.width / 2;
+      active = true;
       startX = e.clientX;
-      startW = panel.getBoundingClientRect().width;
+      startW = pr.width;
       h.classList.add("active");
       h.setPointerCapture(e.pointerId);
       document.body.style.userSelect = "none";
       e.preventDefault();
     });
     h.addEventListener("pointermove", (e) => {
-      if (!panel) return;
-      // The panel sits on the right edge: it grows to the left, so
-      // dragging right shrinks it.
-      const w = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, startW - (e.clientX - startX)));
-      panel.style.width = w + "px";
+      if (!active) return;
+      const dx = e.clientX - startX;
+      const w = Math.min(max, Math.max(min, startW + (growsRight ? dx : -dx)));
+      panel.style.setProperty("--panel-w", w + "px");
     });
     const stop = () => {
-      if (!panel) return;
-      localStorage.setItem(SIDEBAR_WIDTH_KEY, String(Math.round(panel.getBoundingClientRect().width)));
-      panel = null;
+      if (!active) return;
+      active = false;
+      localStorage.setItem(key, String(Math.round(panel.getBoundingClientRect().width)));
       h.classList.remove("active");
       document.body.style.userSelect = "";
     };

@@ -3,7 +3,8 @@
 # Every value can be overridden by an environment variable (see applyEnvOverrides
 # in internal/app/root.go), so a container can be repointed without a mounted config:
 #   AGENT_BASE_URL, AGENT_MODEL, AGENT_PROVIDER, AGENT_API_KEY, AGENT_API_KEY_ENV,
-#   AGENT_INSTRUCTION, AGENT_MAX_STEPS, AGENT_TURN_TIMEOUT_S,
+#   AGENT_INSTRUCTION, AGENT_MAX_STEPS, AGENT_MAX_CONTEXT_TOKENS,
+#   AGENT_TURN_TIMEOUT_S,
 #   TOOLS_WORKSPACE_ROOT, TOOLS_TIMEOUT_DEFAULT_S, TOOLS_TIMEOUT_MAX_S,
 #   TOOLS_MAX_OUTPUT_BYTES, TOOLS_PYTHON_BIN, TOOLS_SHELL_BIN,
 #   TOOLS_BACKEND, TOOLS_EXECUTOR_MAPPING, TOOLS_RUNNER_TOKEN,
@@ -35,8 +36,18 @@ agent:
   # The environment variable holding the API key. Empty for a local endpoint
   # that needs no key.
   api_key_env: ""
-  # Cap on the model calls of one turn. Zero means the harness default (16).
-  max_steps: 16
+  # Cap on the model calls of one turn. On the last call a turn may make, the
+  # model is told the turn ends and — if the task is unfinished — asked to
+  # offer continuing: the user's answer resumes the work in a new turn with a
+  # fresh budget, so a long task survives the cap as a question. Zero means
+  # the harness default (16).
+  max_steps: 32
+  # Token budget of the prompt sent to the model. When a conversation grows
+  # past it, the tool payloads are capped and the oldest turns are dropped
+  # whole before the call, so the endpoint never sees a request too large
+  # for its context window. Zero means the default (16384); a negative value
+  # disables the trimming. Set it below the window of your model.
+  max_context_tokens: 16384
   # Bound on one chat turn in seconds, even if a model call or a tool hangs.
   turn_timeout_s: 600
   # Override the built-in system prompt. Empty uses the script-first default.
