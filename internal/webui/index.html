@@ -1814,13 +1814,12 @@ function deleteSession(sessionId, title){
 
 // renameSession renames a conversation through PATCH /chat/:session: the row's
 // title becomes an input, Enter or leaving the row commits the name, Escape
-// puts it back. The sub-list refreshes afterwards, like after a delete.
+// puts it back. The row may hang in a folder's children, so the whole list is
+// queried — not just its direct children — or a conversation inside a folder
+// could not be renamed. The sub-list refreshes afterwards, like after a delete.
 function renameSession(sessionId, current){
   const list = $("nav-sessions");
-  let row = null;
-  for (const child of list.children){
-    if (child.dataset && child.dataset.id === sessionId) row = child;
-  }
+  const row = list.querySelector('.session-item[data-id="' + sessionId + '"]');
   if (!row) return;
   const titleEl = row.querySelector(".s-title");
   if (!titleEl) return;
