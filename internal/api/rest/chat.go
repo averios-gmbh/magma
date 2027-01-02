@@ -52,10 +52,13 @@ type chatRequest struct {
 	UserID string `json:"user_id"`
 }
 
-// chatResponse is the agent's answer with the usage and timing of the turn.
+// chatResponse is the agent's answer with the usage and timing of the turn. A
+// turn the user stopped answers with canceled set and no reply: it produced no
+// answer, and the client should not treat it as a failure.
 type chatResponse struct {
 	Reply     string          `json:"reply"`
 	SessionID string          `json:"session_id"`
+	Canceled  bool            `json:"canceled,omitempty"`
 	Metrics   metricsResponse `json:"metrics"`
 }
 
@@ -84,6 +87,7 @@ type transcriptResponse struct {
 //
 //	POST   /chat                a turn, the reply and the turn metrics in the body
 //	POST   /chat/stream         a turn, streamed as server-sent events
+//	POST   /chat/:session/stop  cancel the running turn of a conversation
 //	GET    /sessions            the conversations of the user
 //	GET    /chat/:session       the transcript (?,until= a point)
 //	PATCH  /chat/:session       rename or move (body: title, folder, user_id)
@@ -94,8 +98,10 @@ func RegisterChat(group *gin.RouterGroup, runner Runner, turnTimeout time.Durati
 	if turnTimeout <= 0 {
 		turnTimeout = 600 * time.Second
 	}
-	group.POST("/chat", handleChat(runner, turnTimeout))
-	group.POST("/chat/stream", handleStream(runner, turnTimeout))
+	turns := newActiveTurns()
+	group.POST("/chat", handleChat(runner, turns, turnTimeout))
+	group.POST("/chat/stream", handleStream(runner, turns, turnTimeout))
+	group.POST("/chat/:session/stop", handleStop(turns))
 	group.GET("/sessions", handleSessions(runner))
 	group.GET("/chat/:session", handleTranscript(runner))
 	group.PATCH("/chat/:session", handleMeta(runner))
@@ -103,7 +109,7 @@ func RegisterChat(group *gin.RouterGroup, runner Runner, turnTimeout time.Durati
 }
 
 // handleChat runs one turn and answers with the final text.
-func handleChat(runner Runner, turnTimeout time.Duration) gin.HandlerFunc {
+func handleChat(runner Runner, turns *activeTurns, turnTimeout time.Duration) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var req chatRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
@@ -122,8 +128,8 @@ func handleChat(runner Runner, turnTimeout time.Duration) gin.HandlerFunc {
 			sessionID = uuid.NewString()
 		}
 
-		ctx, cancel := context.WithTimeout(c.Request.Context(), turnTimeout)
-		defer cancel()
+		ctx, turn, endTurn := beginTurn(c, turns, userID, sessionID, turnTimeout)
+		defer endTurn()
 
 		// Fold the reply and the turn metrics from the event stream, so the
 		// non-streaming endpoint reports usage like the streaming one.
@@ -146,12 +152,37 @@ func handleChat(runner Runner, turnTimeout time.Duration) gin.HandlerFunc {
 			}
 		}
 		if turnErr != nil {
+			// A stop the user asked for is not a failure: the turn answers
+			// empty and says it was canceled.
+			if turn.stopped.Load() {
+				c.JSON(http.StatusOK, chatResponse{SessionID: sessionID, Canceled: true})
+				return
+			}
 			reportTurnError(c, turnErr)
 			return
 		}
 		summary := metrics.response(time.Now())
 		metrics.logTurn(sessionID, summary)
 		c.JSON(http.StatusOK, chatResponse{Reply: reply.String(), SessionID: sessionID, Metrics: summary})
+	}
+}
+
+// handleStop cancels the running turn of a conversation. A conversation with no
+// turn running answers with not found, so a client can tell a stop that did
+// something from one that arrived too late.
+func handleStop(turns *activeTurns) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		sessionID := c.Param("session")
+		if sessionID == "" {
+			abort(c, http.StatusBadRequest, "session_id is required")
+			return
+		}
+		userID := effectiveUser(c, c.Query("user_id"))
+		if !turns.stop(userID, sessionID) {
+			abort(c, http.StatusNotFound, "no turn is running for this conversation")
+			return
+		}
+		c.Status(http.StatusNoContent)
 	}
 }
 
@@ -304,14 +335,23 @@ func effectiveUser(c *gin.Context, explicit string) string {
 }
 
 // reportTurnError maps a turn error to a status: a deadline is a gateway
-// timeout, anything else a bad gateway.
+// timeout, a cancellation the caller did not handle as a stop is reported as a
+// closed request, anything else a bad gateway.
 func reportTurnError(c *gin.Context, err error) {
 	if errors.Is(err, context.DeadlineExceeded) {
 		abort(c, http.StatusGatewayTimeout, "the agent took too long to answer")
 		return
 	}
+	if errors.Is(err, context.Canceled) {
+		abort(c, statusClientClosedRequest, "the turn was cancelled")
+		return
+	}
 	abort(c, http.StatusBadGateway, err.Error())
 }
+
+// statusClientClosedRequest is the non-standard status a server uses to say the
+// client went away before the answer did; nginx's 499.
+const statusClientClosedRequest = 499
 
 // abort writes a JSON error and stops the chain.
 func abort(c *gin.Context, status int, message string) {

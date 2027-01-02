@@ -1,7 +1,6 @@
 package rest
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -18,7 +17,11 @@ import (
 // text, a final event with the answer, a metrics event with the usage and
 // timing of the turn, and a done event when the turn ends. It gives a client
 // live observability into what the agent is doing.
-func handleStream(runner Runner, turnTimeout time.Duration) gin.HandlerFunc {
+//
+// A turn the user stops ends with a canceled event instead of an error — the
+// stop is not a failure — and still reports its metrics and done, so the
+// client's reader ends on the same events as any other turn.
+func handleStream(runner Runner, turns *activeTurns, turnTimeout time.Duration) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var req chatRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
@@ -45,13 +48,17 @@ func handleStream(runner Runner, turnTimeout time.Duration) gin.HandlerFunc {
 		c.Writer.WriteHeader(http.StatusOK)
 		writeSSE(c.Writer, "session", gin.H{"session_id": sessionID})
 
-		ctx, cancel := context.WithTimeout(c.Request.Context(), turnTimeout)
-		defer cancel()
+		ctx, turn, endTurn := beginTurn(c, turns, userID, sessionID, turnTimeout)
+		defer endTurn()
 
 		metrics := newTurnMetrics()
 		for event, err := range runner.RunEvents(ctx, userID, sessionID, message) {
 			if err != nil {
-				writeSSE(c.Writer, "error", gin.H{"message": err.Error()})
+				if turn.stopped.Load() {
+					writeSSE(c.Writer, "canceled", gin.H{"session_id": sessionID})
+				} else {
+					writeSSE(c.Writer, "error", gin.H{"message": err.Error()})
+				}
 				break
 			}
 			if event == nil {

@@ -46,6 +46,10 @@ type AgentConfig struct {
 	// MCPServers names remote MCP servers exposed to the agent as extra
 	// toolsets. Empty runs the agent with the built-in code tools alone.
 	MCPServers []MCPServerConfig `mapstructure:"mcp_servers"`
+	// Headers adds a header to every model call. An endpoint may want one
+	// for routing — OpenCode Go asks for x-opencode-session. Empty sends
+	// none.
+	Headers map[string]string `mapstructure:"headers"`
 }
 
 // MCPServerConfig is one remote MCP server the agent may read through.
@@ -87,6 +91,18 @@ func buildModel(ctx context.Context, cfg AgentConfig) (model.LLM, error) {
 		if cfg.BaseURL == "" {
 			return nil, fmt.Errorf("agent: base_url is required for the openai provider")
 		}
+		// Headers an endpoint wants on every call, e.g. OpenCode Go's
+		// routing header.
+		var headers http.Header
+		for key, value := range cfg.Headers {
+			if key == "" {
+				continue
+			}
+			if headers == nil {
+				headers = http.Header{}
+			}
+			headers.Set(key, value)
+		}
 		// The OpenAI adapter drops the usage field of the endpoint's
 		// response; the transport hook and the decorator restore it, so turns
 		// can be metered. The client keeps the adapter's default timeout.
@@ -94,6 +110,7 @@ func buildModel(ctx context.Context, cfg AgentConfig) (model.LLM, error) {
 			BaseURL: cfg.BaseURL,
 			APIKey:  cfg.apiKey(),
 			Model:   cfg.Model,
+			Headers: headers,
 			HTTPClient: &http.Client{
 				Timeout:   60 * time.Second,
 				Transport: usageTransport{},

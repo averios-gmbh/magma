@@ -19,7 +19,8 @@ container, or as a service next to any OpenAI-compatible model endpoint.
                        │   POST /chat          a turn, the reply     │
                        │   POST /chat/stream   a turn, SSE events    │
                        │   GET  /sessions      conversations         │
-                       │   GET/PATCH/DELETE /chat/:session          │
+                       │   GET/PATCH/DELETE /chat/:session           │
+                       │   POST /chat/:session/stop  cancel a turn   │
                        │   /files              upload, list, download│
                        └───────────────┬─────────────────────────────┘
                                        │ Run / RunEvents
@@ -151,6 +152,7 @@ without a mounted config:
 | `agent.model` | `AGENT_MODEL` | *(see config.yaml)* |
 | `agent.base_url` | `AGENT_BASE_URL` | `http://localhost:8080/v1` |
 | `agent.api_key_env` | `AGENT_API_KEY_ENV` | *(empty)* |
+| `agent.headers` | `AGENT_HEADERS` | *(empty — `key=value,key=value`)* |
 | `agent.instruction` | `AGENT_INSTRUCTION` | *(built-in prompt)* |
 | `agent.max_steps` | `AGENT_MAX_STEPS` | `16` (`32` in config.yaml) |
 | `agent.max_context_tokens` | `AGENT_MAX_CONTEXT_TOKENS` | `16384` |
@@ -220,6 +222,7 @@ local-use default) takes none. See *Auth*.
 | `GET` | `/api/v1/sessions` | List the user's conversations (`?user_id=`) |
 | `GET` | `/api/v1/chat/:session` | Transcript (`?user_id=`, `?until=`) |
 | `PATCH` | `/api/v1/chat/:session` | Rename or move a conversation (body: `title`, `folder`, `user_id`) |
+| `POST` | `/api/v1/chat/:session/stop` | Cancel the running turn of a conversation (`?user_id=`) |
 | `DELETE` | `/api/v1/chat/:session` | Remove a conversation |
 | `POST` | `/api/v1/files` | Upload files into the user's workspace (`?user_id=`, `?path=`, `?owner=`) |
 | `GET` | `/api/v1/files` | List the workspace's files (`?user_id=`) |
@@ -246,6 +249,12 @@ An empty `session_id` starts a new conversation; the response returns the id to
 continue with. `user_id` keys the conversation and the workspace; it defaults to
 `default`.
 
+**Stopping a turn:** `POST /chat/:session/stop` cancels the turn running for
+that conversation and answers `204`; a conversation with no turn running answers
+`404`. The streamed turn then ends with a `canceled` event (not `error`) before
+its `metrics` and `done`, and the blocking `/chat` answers `200` with
+`"canceled": true`.
+
 **Metrics:** the `/chat` response carries a `metrics` object, and the stream
 ends with a `metrics` event before `done`:
 
@@ -267,7 +276,7 @@ every finished turn is also written to the service log.
 **SSE events** from `/chat/stream`: `session` (the id), `tool_call` and
 `tool_result` for every step, `message` for intermediate text, `final` with the
 answer, `metrics` with the usage and timing of the turn, `error` on failure,
-and `done` when the turn ends.
+`canceled` when the user stopped the turn, and `done` when the turn ends.
 
 ### Auth
 
@@ -457,6 +466,11 @@ assets — that talks to the API same-origin, so there are no CORS concerns.
   truncation marker), intermediate text and the final answer stream in. A
   `run_shell` command renders compactly: the command on the card's summary
   line, its result merged into the same card — one command reads as one row.
+- **Stop a running turn.** While a turn runs the Send button turns into Stop;
+  a click cancels the agent loop server-side — the model call in flight, the
+  tool running and the step loop all end — and the turn closes with a
+  "Stopped" mark. A tool call the stop left unanswered is closed off in the
+  stored conversation, so the next turn is not handed a call without a result.
 - **Markdown answers.** Assistant messages and the final answer are rendered
   as Markdown — headings, lists, tables, code blocks, links — by a small
   built-in renderer (everything is HTML-escaped first, links are limited to

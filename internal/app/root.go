@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -278,6 +279,27 @@ func applyEnvOverrides(cfg *Configuration) {
 			*target = v
 		}
 	}
+	// setHeaders reads a comma-separated list of key=value pairs, so an
+	// endpoint that wants a header on every call — OpenCode Go's
+	// x-opencode-session, say — can be pointed at without a config edit.
+	setHeaders := func(target *map[string]string, env string) {
+		v, ok := os.LookupEnv(env)
+		if !ok || strings.TrimSpace(v) == "" {
+			return
+		}
+		headers := map[string]string{}
+		for _, pair := range strings.Split(v, ",") {
+			key, value, found := strings.Cut(pair, "=")
+			key = strings.TrimSpace(key)
+			if !found || key == "" {
+				continue
+			}
+			headers[key] = strings.TrimSpace(value)
+		}
+		if len(headers) > 0 {
+			*target = headers
+		}
+	}
 
 	// Top-level. The fresh-viper decode reads these from the file only, so
 	// the environment override is applied here (the banner reads app_name
@@ -289,6 +311,7 @@ func applyEnvOverrides(cfg *Configuration) {
 	setString(&cfg.Agent.BaseURL, "AGENT_BASE_URL")
 	setString(&cfg.Agent.APIKey, "AGENT_API_KEY")
 	setString(&cfg.Agent.APIKeyEnv, "AGENT_API_KEY_ENV")
+	setHeaders(&cfg.Agent.Headers, "AGENT_HEADERS")
 	setString(&cfg.Agent.Instruction, "AGENT_INSTRUCTION")
 	setInt(&cfg.Agent.MaxSteps, "AGENT_MAX_STEPS")
 	setInt(&cfg.Agent.MaxContextTokens, "AGENT_MAX_CONTEXT_TOKENS")

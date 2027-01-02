@@ -73,11 +73,13 @@ type Config struct {
 
 // Harness runs one agent.
 type Harness struct {
-	runner   *runner.Runner
-	app      string
-	sessions session.Service
-	steps    *stepCounter
-	metas    *metaStore
+	runner *runner.Runner
+	app    string
+	// agentName is the agent's name, the author of the events it writes.
+	agentName string
+	sessions  session.Service
+	steps     *stepCounter
+	metas     *metaStore
 }
 
 // stepCounter counts the model calls of one invocation, so the harness can cap
@@ -201,7 +203,14 @@ func New(config Config) (*Harness, error) {
 	if err != nil {
 		return nil, fmt.Errorf("agent: build the runner: %w", err)
 	}
-	return &Harness{runner: run, app: app, sessions: sessions, steps: steps, metas: newMetaStore()}, nil
+	return &Harness{
+		runner:    run,
+		app:       app,
+		agentName: config.Name,
+		sessions:  sessions,
+		steps:     steps,
+		metas:     newMetaStore(),
+	}, nil
 }
 
 // appendNudge adds the last-step nudge to the system instruction of one
@@ -258,6 +267,12 @@ func (h *Harness) Run(ctx context.Context, userID, sessionID, prompt string) (st
 
 // RunEvents is Run without the filtering: it yields every event of the turn, so
 // a caller can stream the answer or watch the tool calls.
+//
+// When the caller stops the turn — by cancelling ctx, as the stop endpoint
+// does, or when the request goes away or times out — the conversation can end
+// between the model asking for a tool and the tool answering. Before returning,
+// the harness closes off every call the turn left unanswered, so the stored
+// history keeps each tool call paired with a response (see closeInterrupted).
 func (h *Harness) RunEvents(ctx context.Context, userID, sessionID, prompt string) iter.Seq2[*session.Event, error] {
 	return func(yield func(*session.Event, error) bool) {
 		if userID == "" || sessionID == "" {
@@ -267,9 +282,16 @@ func (h *Harness) RunEvents(ctx context.Context, userID, sessionID, prompt strin
 		message := genai.NewContentFromText(prompt, genai.RoleUser)
 
 		// The invocation id keys the step counter; drop it when the turn ends,
-		// so the counter never grows.
+		// so the counter never grows. A cancelled or timed-out turn left the
+		// conversation open; close it off with a context that outlives the
+		// cancellation, so the write still lands.
 		var invocationID string
-		defer func() { h.steps.forget(invocationID) }()
+		defer func() {
+			h.steps.forget(invocationID)
+			if ctx.Err() != nil {
+				h.closeInterrupted(context.WithoutCancel(ctx), userID, sessionID, invocationID)
+			}
+		}()
 		for event, err := range h.runner.Run(ctx, userID, sessionID, message, adkagent.RunConfig{}) {
 			if event != nil && invocationID == "" {
 				invocationID = event.InvocationID
@@ -279,6 +301,76 @@ func (h *Harness) RunEvents(ctx context.Context, userID, sessionID, prompt strin
 			}
 		}
 	}
+}
+
+// interruptedToolResult is what a tool call that never ran reports back: the
+// turn was stopped before the call could run. It keeps the call from danging.
+const interruptedToolResult = "the user interrupted the turn before this tool ran"
+
+// closeInterrupted writes a synthetic function response for every tool call a
+// stopped turn left unanswered. An unanswered call would make a model endpoint
+// reject the next request and would show in the transcript as a call that never
+// came back; the response closes both. A conversation the store does not know,
+// or one with nothing left open, is left alone.
+func (h *Harness) closeInterrupted(ctx context.Context, userID, sessionID, invocationID string) {
+	conversation, err := h.load(ctx, userID, sessionID)
+	if err != nil {
+		return
+	}
+	pending := unansweredCalls(conversation)
+	if len(pending) == 0 {
+		return
+	}
+	parts := make([]*genai.Part, 0, len(pending))
+	for _, call := range pending {
+		parts = append(parts, &genai.Part{FunctionResponse: &genai.FunctionResponse{
+			ID:       call.id,
+			Name:     call.name,
+			Response: map[string]any{"error": interruptedToolResult},
+		}})
+	}
+	event := session.NewEventWithContext(ctx, invocationID)
+	event.Author = h.agentName
+	event.LLMResponse = model.LLMResponse{
+		Content: &genai.Content{Role: genai.RoleUser, Parts: parts},
+	}
+	_ = h.sessions.AppendEvent(ctx, conversation, event)
+}
+
+// callRef names a function call so an unanswered one can be answered.
+type callRef struct {
+	id   string
+	name string
+}
+
+// unansweredCalls returns the function calls of a conversation that no function
+// response answers, in the order they were made.
+func unansweredCalls(conversation session.Session) []callRef {
+	answered := map[string]bool{}
+	var calls []callRef
+	for event := range conversation.Events().All() {
+		if event == nil || event.Content == nil {
+			continue
+		}
+		for _, part := range event.Content.Parts {
+			if part == nil {
+				continue
+			}
+			if part.FunctionCall != nil {
+				calls = append(calls, callRef{id: part.FunctionCall.ID, name: part.FunctionCall.Name})
+			}
+			if part.FunctionResponse != nil {
+				answered[part.FunctionResponse.ID] = true
+			}
+		}
+	}
+	pending := make([]callRef, 0, len(calls))
+	for _, call := range calls {
+		if !answered[call.id] {
+			pending = append(pending, call)
+		}
+	}
+	return pending
 }
 
 // Message is one entry of a conversation as it is shown to a user.

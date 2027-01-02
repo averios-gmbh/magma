@@ -59,6 +59,13 @@ SESSIONS_ENV=$(if $(SESSIONS_MONGO_URI),-e SESSIONS_MONGO_URI="$(SESSIONS_MONGO_
 # default — the same value the compose stack uses. Override from the shell:
 #   AGENT_BASE_URL="http://localhost:11434/v1" make docker-run
 AGENT_BASE_URL ?= http://host.docker.internal:8080/v1
+# A local env file may hold the whole agent setup — AGENT_BASE_URL, AGENT_MODEL,
+# AGENT_API_KEY (and AGENT_HEADERS) — so an API key never lands in the repo or
+# on the command line. When the file exists it is used as the agent's
+# environment and the built-in base-url default stands down; without it the
+# base url alone is passed, as before.
+AGENT_ENV_FILE ?= $(HOME)/.config/magma/agent.env
+AGENT_ENV=$(if $(wildcard $(AGENT_ENV_FILE)),--env-file $(AGENT_ENV_FILE),-e AGENT_BASE_URL="$(AGENT_BASE_URL)")
 # host.docker.internal does not resolve on plain Linux without the gateway
 # mapping; the compose file adds the same entry.
 DOCKER_HOST_GATEWAY=--add-host=host.docker.internal:host-gateway
@@ -73,7 +80,7 @@ docker-run: ## Run the image in the foreground with a workspace volume
 		-p $(LOCAL_WEB_PORT):$(CONTAINER_WEB_PORT) \
 		-v $(WORKSPACE_VOLUME):/workspace \
 		$(DOCKER_HOST_GATEWAY) \
-		-e AGENT_BASE_URL="$(AGENT_BASE_URL)" \
+		$(AGENT_ENV) \
 		$(SESSIONS_ENV) \
 		$(DOCKER_IMAGE_NAME):latest
 
@@ -83,7 +90,7 @@ docker-run-daemon: ## Run the image as a named, restarting container
 		-p $(LOCAL_WEB_PORT):$(CONTAINER_WEB_PORT) \
 		-v $(WORKSPACE_VOLUME):/workspace \
 		$(DOCKER_HOST_GATEWAY) \
-		-e AGENT_BASE_URL="$(AGENT_BASE_URL)" \
+		$(AGENT_ENV) \
 		$(SESSIONS_ENV) \
 		$(DOCKER_IMAGE_NAME):latest
 

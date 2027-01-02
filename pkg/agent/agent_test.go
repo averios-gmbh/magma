@@ -541,3 +541,120 @@ func TestMovePlacesConversationsInFolders(t *testing.T) {
 		t.Fatalf("folder = %q, want the root", got)
 	}
 }
+
+// callEvent is a model turn that asks for one function call.
+func callEvent(invocationID, name, id string) *session.Event {
+	event := session.NewEvent(invocationID)
+	event.Content = &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{
+		{FunctionCall: &genai.FunctionCall{ID: id, Name: name}},
+	}}
+	return event
+}
+
+// responseEvent is a tool turn that answers one function call.
+func responseEvent(invocationID, name, id string) *session.Event {
+	event := session.NewEvent(invocationID)
+	event.Content = &genai.Content{Role: genai.RoleUser, Parts: []*genai.Part{
+		{FunctionResponse: &genai.FunctionResponse{ID: id, Name: name, Response: map[string]any{"result": "ok"}}},
+	}}
+	return event
+}
+
+// TestUnansweredCallsNamesTheCallsWithoutAResponse verifies that the closing of
+// an interrupted turn finds exactly the calls the turn left open: an answered
+// call is not among them, and neither is a call that belongs to an earlier,
+// finished turn.
+func TestUnansweredCallsNamesTheCallsWithoutAResponse(t *testing.T) {
+	svc := session.InMemoryService()
+	ctx := context.Background()
+	created, err := svc.Create(ctx, &session.CreateRequest{AppName: "magma", UserID: "u1", SessionID: "s1"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	for _, event := range []*session.Event{
+		callEvent("inv-1", "shell", "call-1"),
+		responseEvent("inv-1", "shell", "call-1"),
+		callEvent("inv-2", "python", "call-2"),
+		callEvent("inv-2", "shell", "call-3"),
+	} {
+		if err := svc.AppendEvent(ctx, created.Session, event); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+	}
+
+	got, err := svc.Get(ctx, &session.GetRequest{AppName: "magma", UserID: "u1", SessionID: "s1"})
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	pending := unansweredCalls(got.Session)
+	if len(pending) != 2 {
+		t.Fatalf("pending = %+v, want the two calls of the second turn", pending)
+	}
+	if pending[0] != (callRef{id: "call-2", name: "python"}) || pending[1] != (callRef{id: "call-3", name: "shell"}) {
+		t.Fatalf("pending = %+v, want call-2 and call-3 in order", pending)
+	}
+}
+
+// TestCloseInterruptedAnswersTheOpenCall verifies that closing an interrupted
+// turn writes one function response per open call, so the stored conversation
+// leaves no call unanswered — a call without a response makes an endpoint
+// reject the next request.
+func TestCloseInterruptedAnswersTheOpenCall(t *testing.T) {
+	svc := session.InMemoryService()
+	ctx := context.Background()
+	created, err := svc.Create(ctx, &session.CreateRequest{AppName: "magma", UserID: "u1", SessionID: "s1"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if err := svc.AppendEvent(ctx, created.Session, callEvent("inv-1", "shell", "call-1")); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+
+	harness, err := New(Config{Name: "magma", Model: fakeModel{reply: "x"}, SessionService: svc})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	harness.closeInterrupted(ctx, "u1", "s1", "inv-1")
+
+	got, err := svc.Get(ctx, &session.GetRequest{AppName: "magma", UserID: "u1", SessionID: "s1"})
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if pending := unansweredCalls(got.Session); len(pending) != 0 {
+		t.Fatalf("pending = %+v, want the call closed off", pending)
+	}
+
+	// The response names the call it answers and reports the interruption.
+	var found bool
+	for event := range got.Session.Events().All() {
+		if event == nil || event.Content == nil {
+			continue
+		}
+		for _, part := range event.Content.Parts {
+			if part == nil || part.FunctionResponse == nil {
+				continue
+			}
+			found = true
+			if part.FunctionResponse.ID != "call-1" || part.FunctionResponse.Name != "shell" {
+				t.Errorf("response = %+v, want the id and name of the call", part.FunctionResponse)
+			}
+			if part.FunctionResponse.Response["error"] != interruptedToolResult {
+				t.Errorf("response payload = %v, want the interruption note", part.FunctionResponse.Response)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no function response was written")
+	}
+
+	// A second close finds nothing and writes nothing more.
+	before := got.Session.Events().Len()
+	harness.closeInterrupted(ctx, "u1", "s1", "inv-1")
+	after, err := svc.Get(ctx, &session.GetRequest{AppName: "magma", UserID: "u1", SessionID: "s1"})
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if after.Session.Events().Len() != before {
+		t.Errorf("events = %d, want %d — nothing left to close", after.Session.Events().Len(), before)
+	}
+}

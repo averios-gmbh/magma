@@ -474,6 +474,8 @@
   .md hr{border:none;border-top:1px solid var(--border);margin:12px 0}
   .md a{color:var(--accent)}
   .error{align-self:stretch;background:rgba(220,53,69,.08);border:1px solid var(--danger);color:var(--err);border-radius:8px;padding:10px 14px}
+  /* a turn the user stopped: quieter than an error, it is not a failure */
+  .canceled{align-self:stretch;font-size:13px;font-weight:600;color:var(--muted);padding:2px 4px}
   .metrics{align-self:stretch;font-size:12px;color:var(--muted);padding:0 4px;margin-top:-2px}
 
   /* the welcome state: the page header of the chat */
@@ -599,8 +601,12 @@
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4 20-7z"/></svg>
             <span>Send</span>
           </button>
+          <button class="btn danger hidden" id="btn-stop" type="button" title="Stop the running turn">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg>
+            <span>Stop</span>
+          </button>
         </div>
-        <div class="hint">Streaming live: tool calls, results and the answer appear as the agent works.</div>
+        <div class="hint">Streaming live: tool calls, results and the answer appear as the agent works. Stop ends a running turn.</div>
       </footer>
     </div>
 
@@ -759,6 +765,7 @@ const chatEl = $("chat");
 const messagesEl = $("messages");
 const inputEl = $("input");
 const sendBtn = $("btn-send");
+const stopBtn = $("btn-stop");
 const emptyEl = $("empty");
 
 function getToken(){ return localStorage.getItem("ca_token") || ""; }
@@ -1424,6 +1431,12 @@ function errorEl(msg){
   return el("div", "error", "⚠ " + escapeHtml(msg || "unknown error"));
 }
 
+// canceledEl marks a turn the user stopped: the answer never came because it
+// was interrupted, which is not a failure and reads in a quieter tone.
+function canceledEl(msg){
+  return el("div", "canceled", "⏹ " + escapeHtml(msg || "Stopped."));
+}
+
 function metricsEl(m){
   const parts = [];
   if (m.duration_ms != null) parts.push((m.duration_ms / 1000).toFixed(1) + " s");
@@ -1455,8 +1468,14 @@ function adoptSession(id){
 }
 
 function updateSendButton(){
+  // The label lives in the span, so the icon survives a turn; while a turn
+  // runs the send button is disabled and Stop is the action left.
+  const label = sendBtn.querySelector("span");
   sendBtn.disabled = streaming;
-  sendBtn.textContent = streaming ? "Working…" : "Send";
+  if (label) label.textContent = streaming ? "Working…" : "Send";
+  else sendBtn.textContent = streaming ? "Working…" : "Send";
+  stopBtn.classList.toggle("hidden", !streaming);
+  stopBtn.disabled = !streaming;
 }
 
 function newChat(){
@@ -1508,6 +1527,11 @@ function handleStreamEvent(name, data, turn){
     case "error":
       turn.appendChild(errorEl(data.message));
       break;
+    case "canceled":
+      // The user stopped the turn: the loop was cancelled, the answer never
+      // came, and it is not an error.
+      turn.appendChild(canceledEl());
+      break;
     case "metrics":
       turn.appendChild(metricsEl(data));
       break;
@@ -1524,6 +1548,11 @@ async function sendTurn(message){
   streaming = true;
   updateSendButton();
   hideEmpty();
+
+  // A new conversation gets its id here, not from the server: the stop button
+  // needs an id to address the turn while it runs, before the first server
+  // event (which carries the id) has arrived.
+  if (!currentSession) adoptSession(crypto.randomUUID());
 
   messagesEl.appendChild(bubbleEl("user", message));
   const turn = el("div", "turn");
@@ -1579,6 +1608,33 @@ function send(){
   inputEl.value = "";
   inputEl.style.height = "auto";
   sendTurn(msg);
+}
+
+// stopTurn interrupts the running turn. It asks the server to cancel the loop
+// (POST /chat/:session/stop) and lets the stream end on its own: the server
+// answers with a canceled event, the turn context — which the agent loop, the
+// model call and any tool in flight run on — is cancelled there, so the loop
+// stops server-side even if this page goes away. While the stop is in flight
+// the button stays disabled; the stream's done event re-enables it.
+async function stopTurn(){
+  if (!streaming || !currentSession) return;
+  stopBtn.disabled = true;
+  try {
+    const resp = await fetch(API + "/chat/" + encodeURIComponent(currentSession) + "/stop" + userQuery(), {
+      method: "POST",
+      headers: authHeaders(),
+    });
+    if (!resp.ok && resp.status !== 404){
+      let detail = "HTTP " + resp.status;
+      try { const j = await resp.json(); if (j.error) detail = j.error; } catch (e){}
+      throw new Error(detail);
+    }
+  } catch (e){
+    // A 404 means the turn already ended — nothing to complain about; a real
+    // failure is worth a toast, and the button comes back either way.
+    toast("Could not stop the turn: " + e.message, true);
+    stopBtn.disabled = false;
+  }
 }
 
 // --- sessions ---------------------------------------------------------------
@@ -3428,6 +3484,7 @@ function initSidebarResize(){
 
 // --- wiring -----------------------------------------------------------------
 sendBtn.addEventListener("click", send);
+stopBtn.addEventListener("click", stopTurn);
 inputEl.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey){ e.preventDefault(); send(); }
 });
